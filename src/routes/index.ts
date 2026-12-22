@@ -16,8 +16,8 @@ import { adminEmployeeController } from '../modules/admin/employees/admin.employ
 // import adminOfferRoutes from '../modules/admin/offers/admin.offers.routes';
 // import adminEnquiryRoutes from '../modules/admin/enquiries/admin.enquiries.routes';
 
-// Applicant Portal Modules (Future Phase)
-// import applicantAuthRoutes from '../modules/applicant/auth/applicant.auth.routes';
+// Applicant Portal Modules
+import applicantAuthRoutes from '../modules/applicant/auth/applicant.auth.routes';
 // import applicantApplicationRoutes from '../modules/applicant/applications/applicant.applications.routes';
 
 // Public Website Modules (Future Phase)
@@ -48,7 +48,7 @@ router.get('/public/departments', adminEmployeeController.departments);
 router.post('/onboarding/submit', adminEmployeeController.submitSelfService);
 
 // ─── Applicant Portal ──────────────────────────────────────────
-// router.use('/applicant/auth', applicantAuthRoutes);
+router.use('/applicant/auth', applicantAuthRoutes);
 // router.use('/applicant/applications', applicantAuthMiddleware, applicantApplicationRoutes);
 
 // ─── Public Website ────────────────────────────────────────────
