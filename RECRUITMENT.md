@@ -1,0 +1,42 @@
+# GTSInfo recruitment: profiles, documents and application review
+
+This phase adds authenticated applicant profiles and private document storage, submission to a published job, and an authorized Admin Applications queue. It does not change Admin login, Employee Onboarding, offers, interviews, notifications, or the public Jobs API. Recruiters need persisted active Admin accounts and an existing recruitment role.
+
+## Rollout
+
+- Backend baseline: 78056c267afbde7dfdc0bf09cf4abc07e6fe4ed5. Back up the intended PostgreSQL environment before migration. Existing Admin, Applicant Accounts and Job Posting tables must be present. On a clean local database, follow the existing job migration in `database/migrations/001_public_careers_jobs.sql` after Admin initialization, then rerun the initializer.
+- The existing startup migration and `npm run db:init` now run the additive, idempotent `initRecruitmentTables()` using the same pool. Nothing is seeded. Six tables: `applicant_profiles`, `applicant_documents`, `applicant_applications`, `applicant_application_documents`, `applicant_application_history`, and `applicant_application_notes`.
+- A successful population of these new tables is not needed to preserve any existing data. No runtime dependency was added. This patch does not enable outgoing mail.
+- Set the existing `FRONTEND_URL` to the trusted applicant site origin. Browser applicant calls use the host-only, HTTP-only Applicant Accounts cookie through the same-origin frontend API proxy. Applicant mutations require this exact Origin; JSON applies to POST and PATCH. Admin uses the existing Bearer authentication and persisted active roles.
+- `APPLICANT_PROFILE_REQUIRE_PHONE=true` makes a phone number mandatory only when submitting an application; when unset, it is optional. Keep optional policies optional, and do not require education, skills, or work experience for this phase unless per-job requirements are added deliberately later.
+
+## Storage and data lifecycle
+
+- Files use private PostgreSQL binary storage rather than Render's ephemeral disk. Raw size is **3 MiB/file** (so base64 stays within the current Vercel request limit), **20 files** and **20 MiB total** per applicant. Owner-locking makes these quotas concurrency-safe. A résumé is PDF; certificate types are PDF, JPG/JPEG and PNG. Signature checks identify supported formats; they are not malware scanning. Don't enable inline previews or public URLs for these files.
+- Upload JSON is `{kind,fileName,contentBase64}`; supply only canonical base64, not a data URL. Name and format must match. File bytes never appear in list or detail responses. Downloads enforce Applicant ownership or Admin attachment access and return a private no-store attachment with nosniff. Avoid logging document bodies, résumé bytes, or applicant personal information.
+- An application retains its profile and job title at submit time. Any replacement upload creates a new document version; no API can replace attached bytes. Attached documents are retained and protected by foreign keys. Deleting an unattached document releases quota. A referenced job is retained in administrative history.
+- Apply requires a current active applicant, valid signed-in session, one owned résumé plus up to nine owned optional certificates, an open unexpired job (deadline inclusive in India), and explicit acknowledgement of the privacy notice. The transaction locks the job and applicant, enforces one application per applicant/job, and assigns a unique reference. Invalid documents do not disclose the owner.
+- Status and note records are internal except for the applicant-visible current status. Review lifecycle: Submitted → Under Review → Shortlisted or Rejected. A repeated identical status is idempotent. Transitions are audited, and notes stay Admin-only. Offers and interviews are not part of this phase.
+
+## Routes (all under /api/v1)
+
+| Method and path | Purpose |
+|---|---|
+| GET/PATCH `/applicant/profile` | Current account identity and optional profile; email stays read-only. |
+| GET/POST `/applicant/documents` | Paged files or private upload. |
+| GET `/applicant/documents/:id/download` | Download own file. |
+| DELETE `/applicant/documents/:id` | Remove unattached own file. |
+| GET/POST `/applicant/applications` | My Applications or submit a job. |
+| GET `/applicant/applications/:id` | Application snapshot, attachment metadata, applicant-visible status. |
+| GET `/admin/applications` | Paged review queue, with optional search, jobId and status. |
+| GET `/admin/applications/:id` | Review details and bounded timeline excerpts. |
+| PATCH `/admin/applications/:id/status` | Transition and audit. |
+| GET/POST `/admin/applications/:id/notes` | Paged notes or create internal note. |
+| GET `/admin/applications/:id/history` | Paged status history. |
+| GET `/admin/applications/:id/documents/:documentId/download` | Download a file attached to this reviewed application. |
+
+List responses use `{success,data,pagination:{page,pageSize,total,totalPages}}`, with a maximum of ten records per page. The detail returns only the latest ten notes and latest ten history records; use their dedicated paged endpoints for older records.
+
+## Isolated checks
+
+`npm run typecheck` and `PGLITE_MODULE=/path/to/@electric-sql/pglite node --import tsx tests/recruitment.integration.cjs` in the backend checkout. Use Node 22 or newer. This suite connects only to the local Express server and an in-memory PostgreSQL instance. It does not make live changes or send emails.

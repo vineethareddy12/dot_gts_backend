@@ -18,6 +18,7 @@ import { adminEmployeeController } from '../modules/admin/employees/admin.employ
 
 // Applicant Portal Modules
 import applicantAuthRoutes from '../modules/applicant/auth/applicant.auth.routes';
+import { adminRecruitmentRoutes, applicantRecruitmentRoutes } from '../modules/recruitment/recruitment.routes';
 // import applicantApplicationRoutes from '../modules/applicant/applications/applicant.applications.routes';
 
 // Public Website Modules (Future Phase)
@@ -41,6 +42,7 @@ router.use('/admin/auth', adminAuthRoutes);
 router.use('/admin/dashboard', adminDashboardRoutes);
 router.use('/admin/employees', adminEmployeeRoutes);
 router.use('/admin/jobs', adminJobsRoutes);
+router.use('/admin/applications', adminRecruitmentRoutes);
 
 // ─── Public Verification & Self-Service Onboarding ───────────
 router.get('/verify/card/:token', adminEmployeeController.verifyCard);
@@ -49,7 +51,7 @@ router.post('/onboarding/submit', adminEmployeeController.submitSelfService);
 
 // ─── Applicant Portal ──────────────────────────────────────────
 router.use('/applicant/auth', applicantAuthRoutes);
-// router.use('/applicant/applications', applicantAuthMiddleware, applicantApplicationRoutes);
+router.use('/applicant', applicantRecruitmentRoutes);
 
 // ─── Public Website ────────────────────────────────────────────
 router.use('/public/jobs', publicJobRoutes);

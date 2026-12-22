@@ -1,0 +1,225 @@
+/* NODE_ENV=test PGLITE_MODULE=<isolated @electric-sql/pglite path> node --import tsx tests/recruitment.integration.cjs */
+'use strict';
+process.env.NODE_ENV = 'test';
+process.env.FRONTEND_URL = 'http://localhost:3000';
+delete process.env.APPLICANT_PROFILE_REQUIRE_PHONE;
+delete process.env.APPLICANT_RESET_EMAIL_ENABLED;
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const jwt = require('jsonwebtoken');
+const { PGlite } = require(process.env.PGLITE_MODULE || '@electric-sql/pglite');
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<</Type/Catalog>>\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n').toString('base64');
+const origin = 'http://localhost:3000';
+const adminId = 'fixture-reviewer';
+const adminEmail = 'reviewer@example.test';
+const password = 'FixtureApplicantPass1!';
+
+function singleConnectionPool(db) {
+  let tail = Promise.resolve();
+  async function connect() {
+    const prior = tail;
+    let release;
+    tail = new Promise(resolve => { release = resolve; });
+    await prior;
+    return {
+      query: async (sql, ...parameters) => {
+        const result = await db.query(sql, ...parameters);
+        return { rows: result.rows.map(row => {
+          if (row.content instanceof Uint8Array) row.content = Buffer.from(row.content);
+          return row;
+        }), rowCount: result.affectedRows ?? result.rows.length };
+      },
+      release,
+    };
+  }
+  return {
+    connect,
+    async query(sql, ...parameters) {
+      const client = await connect();
+      try { return await client.query(sql, ...parameters); } finally { client.release(); }
+    },
+  };
+}
+
+async function run() {
+  const db = new PGlite();
+  const pool = singleConnectionPool(db);
+  const dbModule = require.resolve('../src/database/connection.ts');
+  require.cache[dbModule] = { id: dbModule, filename: dbModule, loaded: true,
+    exports: { getDatabasePool: () => pool } };
+  const { createApp } = require('../src/app.ts');
+  const { env } = require('../src/config/env.ts');
+  const { applicantAuthSchema } = require('../src/modules/applicant/auth/applicant.auth.table.ts');
+  const { recruitmentSchema } = require('../src/modules/recruitment/recruitment.table.ts');
+  await db.exec('CREATE TABLE admin_users (id varchar(64) PRIMARY KEY, name varchar(120), email varchar(180), password_hash varchar(255), role varchar(32), avatar_url text, is_active boolean, last_login_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());');
+  await db.exec(fs.readFileSync('database/migrations/001_public_careers_jobs.sql', 'utf8'));
+  await db.exec(applicantAuthSchema);
+  await db.exec(recruitmentSchema);
+  await db.exec(recruitmentSchema);
+  await pool.query("INSERT INTO admin_users (id,name,email,password_hash,role,is_active) VALUES ($1,'QA Reviewer',$2,'fixture','RECRUITER',true)", [adminId, adminEmail]);
+  const staffToken = jwt.sign({ id: adminId, email: adminEmail, role: 'RECRUITER' }, env.JWT_SECRET);
+  const server = await new Promise(resolve => {
+    const instance = createApp().listen(0, '127.0.0.1', () => resolve(instance));
+  });
+
+  const call = async (path, expected, options = {}) => {
+    const { method = 'GET', body, cookie, admin, binary = false, source = origin } = options;
+    const headers = {};
+    if (source) headers.Origin = source;
+    if (cookie) headers.Cookie = cookie;
+    if (admin) headers.Authorization = 'Bearer ' + staffToken;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/v1' + path, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const value = binary ? Buffer.from(await res.arrayBuffer()) : await res.json();
+    if (Array.isArray(expected)) assert.ok(expected.includes(res.status), path + ' status ' + res.status);
+    else assert.equal(res.status, expected, path + ' status ' + res.status + ' ' + (binary ? '' : JSON.stringify(value)));
+    return { value, status: res.status, headers: res.headers };
+  };
+  const register = async (email, fullName) => {
+    await call('/applicant/auth/register', 201, { method: 'POST', body: { email, fullName, password } });
+    const result = await call('/applicant/auth/login', 200, { method: 'POST', body: { email, password } });
+    return { id: result.value.data.id, cookie: result.headers.get('set-cookie').split(';')[0] };
+  };
+  const upload = (cookie, kind, fileName, contentBase64, expected = 201) => call('/applicant/documents', expected, {
+    method: 'POST', cookie, body: { kind, fileName, contentBase64 },
+  });
+  const newJob = async (slug, state, yesterday = false) => {
+    const id = randomUUID();
+    await pool.query(
+      `INSERT INTO job_postings (id, slug, title, department, experience, status, summary, deadline)
+       VALUES ($1,$2,'Test Engineer','Quality Assurance','0–2 years',$3,'QA test job',
+       CASE WHEN $4::boolean THEN ((now() AT TIME ZONE 'Asia/Kolkata')::date - 1) ELSE NULL END)`,
+      [id, slug, state, yesterday],
+    );
+    return id;
+  };
+
+  try {
+    await call('/applicant/profile', 401);
+    await call('/applicant/applications', 401);
+    const a = await register('first@example.test', 'First Candidate');
+    const b = await register('second@example.test', 'Second Candidate');
+    const first = await call('/applicant/profile', 200, { cookie: a.cookie });
+    assert.equal(first.value.phoneRequired, false);
+    assert.equal(first.value.data.email, 'first@example.test');
+    assert.equal(first.value.data.phone, null);
+    assert.deepEqual(first.value.data.skills, []);
+    await call('/applicant/profile', 400, { method: 'PATCH', cookie: a.cookie, body: { email: 'other@example.test' } });
+    await call('/applicant/profile', 403, { method: 'PATCH', cookie: a.cookie, source: null, body: { experienceYears: 0 } });
+    const updated = await call('/applicant/profile', 200, {
+      method: 'PATCH', cookie: a.cookie, body: { experienceYears: 0, skills: ['Testing', 'testing'], location: 'Hyderabad' },
+    });
+    assert.equal(updated.value.data.experienceYears, 0);
+    assert.equal(updated.value.data.skills.length, 1);
+
+    const resumeId = (await upload(a.cookie, 'RESUME', 'resume.pdf', pdf)).value.data.id;
+    const certId = (await upload(a.cookie, 'CERTIFICATE', 'certificate.png', png)).value.data.id;
+    const ownOther = (await upload(a.cookie, 'CERTIFICATE', 'old-unused.pdf', pdf)).value.data.id;
+    const bDoc = (await upload(b.cookie, 'RESUME', 'other.pdf', pdf)).value.data.id;
+    await upload(a.cookie, 'RESUME', 'wrong.pdf', png, 400);
+    await upload(a.cookie, 'CERTIFICATE', 'bad.txt', pdf, 400);
+    await upload(a.cookie, 'RESUME', 'oversize.pdf', Buffer.alloc(3 * 1024 * 1024 + 1).toString('base64'), 413);
+    const download = await call('/applicant/documents/' + resumeId + '/download', 200, { cookie: a.cookie, binary: true });
+    assert.equal(download.value.toString('base64'), pdf);
+    assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(download.headers.get('content-disposition'), /^attachment;/);
+    assert.match(download.headers.get('cache-control'), /no-store/);
+    await call('/applicant/documents/' + resumeId + '/download', 404, { cookie: b.cookie });
+    await call('/admin/applications', 401, { cookie: a.cookie });
+    await call('/admin/applications', 401);
+    await call('/applicant/profile', 401, { admin: true });
+
+    const open = await newJob('test-open', 'open');
+    const closed = await newJob('test-closed', 'closed');
+    const expired = await newJob('test-expired', 'open', true);
+    const draft = await newJob('test-draft', 'draft');
+    const publicList = await call('/public/jobs', 200);
+    assert.deepEqual(publicList.value.data.map(j => j.id), [open]);
+    const request = { jobId: open, resumeId, certificateIds: [certId], privacyAcknowledged: true };
+    const submit = (body, expected, cookie = a.cookie) =>
+      call('/applicant/applications', expected, { method: 'POST', cookie, body });
+
+    await submit({ ...request, privacyAcknowledged: false }, 400);
+    await submit({ ...request, resumeId: bDoc }, 400);
+    await submit({ ...request, resumeId: certId, certificateIds: [] }, 400);
+    await submit({ ...request, certificateIds: [certId, certId] }, 400);
+    for (const jobId of [closed, expired, draft]) {
+      assert.equal((await submit({ ...request, jobId }, 409)).value.code, 'JOB_NOT_OPEN');
+    }
+    process.env.APPLICANT_PROFILE_REQUIRE_PHONE = 'true';
+    assert.equal((await submit(request, 400)).value.code, 'PROFILE_INCOMPLETE');
+    delete process.env.APPLICANT_PROFILE_REQUIRE_PHONE;
+
+    const parallel = await Promise.all([submit(request, [201, 409]), submit(request, [201, 409])]);
+    assert.deepEqual(parallel.map(r => r.status).sort(), [201, 409]);
+    assert.equal(parallel.find(r => r.status === 409).value.code, 'ALREADY_APPLIED');
+    const application = parallel.find(r => r.status === 201).value.data;
+    assert.match(application.reference, /^GTS-\d{4}-[0-9A-F]{32}$/);
+    assert.equal(application.profile.experienceYears, 0);
+    assert.deepEqual(application.documents.map(d => d.id), [resumeId, certId]);
+    assert.ok(application.documents.every(d => d.attached && !('content' in d)));
+    await call('/applicant/applications/' + application.id, 404, { cookie: b.cookie });
+    await call('/applicant/documents/' + resumeId, 409, { method: 'DELETE', cookie: a.cookie });
+    await call('/applicant/documents/' + ownOther, 200, { method: 'DELETE', cookie: a.cookie });
+    await call('/applicant/profile', 200, { method: 'PATCH', cookie: a.cookie, body: { fullName: 'Updated Name', location: 'Bengaluru' } });
+
+    const adminPath = '/admin/applications/' + application.id;
+    const summary = await call('/admin/applications?status=SUBMITTED&search=first&jobId=' + open, 200, { admin: true });
+    assert.equal(summary.value.pagination.total, 1);
+    assert.equal(summary.value.data[0].fullName, 'First Candidate');
+    const detail = await call(adminPath, 200, { admin: true });
+    assert.deepEqual(detail.value.data.nextStatuses, ['UNDER_REVIEW']);
+    assert.deepEqual(detail.value.data.history.map(e => e.toStatus), ['SUBMITTED']);
+    const attachment = await call(adminPath + '/documents/' + certId + '/download', 200, { admin: true, binary: true });
+    assert.equal(attachment.value.toString('base64'), png);
+    await call(adminPath + '/documents/' + bDoc + '/download', 404, { admin: true });
+
+    const change = (status, expected) => call(adminPath + '/status', expected, { admin: true, method: 'PATCH', body: { status } });
+    await change('SHORTLISTED', 409);
+    await change('UNDER_REVIEW', 200);
+    await change('UNDER_REVIEW', 200);
+    await change('SHORTLISTED', 200);
+    await change('REJECTED', 409);
+    const history = await call(adminPath + '/history', 200, { admin: true });
+    assert.deepEqual(history.value.data.map(e => e.toStatus), ['SHORTLISTED', 'UNDER_REVIEW', 'SUBMITTED']);
+    await call(adminPath + '/notes', 201, { admin: true, method: 'POST', body: { text: 'Internal fixture note' } });
+    assert.equal((await call(adminPath + '/notes', 200, { admin: true })).value.data[0].text, 'Internal fixture note');
+    const applicantDetail = await call('/applicant/applications/' + application.id, 200, { cookie: a.cookie });
+    assert.equal(applicantDetail.value.data.status, 'SHORTLISTED');
+    assert.equal(applicantDetail.value.data.profile.fullName, 'First Candidate');
+    assert.equal(applicantDetail.value.data.profile.location, 'Hyderabad');
+    assert.equal('notes' in applicantDetail.value.data, false);
+    assert.equal('history' in applicantDetail.value.data, false);
+
+    // Populate bounded metadata to test server-side record cap and stable order.
+    for (let i = 0; i < 18; i++) {
+      await pool.query(
+        `INSERT INTO applicant_documents (id,applicant_id,kind,file_name,mime_type,size_bytes,content)
+         VALUES ($1,$2,'CERTIFICATE',$3,'application/pdf',$4,$5)`,
+        [randomUUID(), a.id, 'fixture-' + i + '.pdf', Buffer.from(pdf, 'base64').length, Buffer.from(pdf, 'base64')],
+      );
+    }
+    const d1 = await call('/applicant/documents?page=1&pageSize=10', 200, { cookie: a.cookie });
+    const d2 = await call('/applicant/documents?page=2&pageSize=10', 200, { cookie: a.cookie });
+    assert.equal(d1.value.data.length, 10); assert.equal(d2.value.data.length, 10);
+    assert.equal(d2.value.pagination.total, 20);
+    assert.equal(new Set([...d1.value.data, ...d2.value.data].map(doc => doc.id)).size, 20);
+    assert.ok([...d1.value.data, ...d2.value.data].every(doc => !('content' in doc)));
+    await call('/applicant/documents?pageSize=11', 400, { cookie: a.cookie });
+    assert.equal((await upload(a.cookie, 'RESUME', 'quota.pdf', pdf, 409)).value.code, 'DOCUMENT_QUOTA');
+    await call('/admin/applications?pageSize=11', 400, { admin: true });
+
+    await pool.query('UPDATE admin_users SET is_active=false WHERE id=$1', [adminId]);
+    await call('/admin/applications', [401, 403], { admin: true });
+    console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin.');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await db.close();
+  }
+}
+void run().catch(error => { console.error(error); process.exitCode = 1; });

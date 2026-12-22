@@ -1,0 +1,169 @@
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { env } from '../../config/env';
+import { getDatabasePool } from '../../database/connection';
+import { authenticateAdmin, type AuthenticatedAdminRequest } from '../../shared/middlewares/admin.auth.middleware';
+import { requireRoles } from '../../shared/middlewares/rbac.middleware';
+import { PaginationError, queryString, readPagination } from '../../shared/pagination';
+import { JobsError, verifyJobsActor } from '../admin/jobs/admin.jobs.service';
+import { sessionCookie } from '../applicant/auth/applicant.auth.routes';
+import { createApplicantAuthService, type ApplicantIdentity } from '../applicant/auth/applicant.auth.service';
+import {
+  addNote, applyForJob, getAdminApplication, getAttachedDocument, getOwnApplication, listAdminApplications,
+  listHistory, listNotes, listOwnApplications, updateStatus,
+} from './recruitment.applications';
+import {
+  deleteDocument, getOwnDocument, getProfile, listDocuments, phoneRequired, updateProfile,
+  uploadDocument, type PrivateFile,
+} from './recruitment.profile';
+import { applicantRequired, notFound, RecruitmentError } from './recruitment.shared';
+import {
+  applicationInput, applicationStatuses, documentInput, jobIdentifier, MAX_FILE_BYTES, noteInput, profilePatch,
+  routeId, statusInput,
+} from './recruitment.validation';
+
+const auth = createApplicantAuthService({ getPool: getDatabasePool, appOrigin: env.FRONTEND_URL });
+let origin: string | undefined;
+try {
+  const url = new URL(env.FRONTEND_URL);
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && env.NODE_ENV !== 'production')) origin = url.origin;
+} catch { /* Misconfiguration fails closed for applicant writes. */ }
+
+const nocache = (res: Response) => res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+
+function sendError(error: unknown, res: Response) {
+  if (error instanceof RecruitmentError) {
+    res.status(error.status).json({ success: false, code: error.code, message: error.message });
+  } else if (error instanceof PaginationError) {
+    res.status(error.statusCode).json({ success: false, code: 'INVALID_PAGINATION', message: error.message });
+  } else if (error instanceof JobsError) {
+    res.status(error.status).json({ success: false, code: 'ADMIN_REQUIRED', message: error.message });
+  } else {
+    console.error('Recruitment request failed.');
+    res.status(503).json({ success: false, code: 'UNAVAILABLE', message: 'Recruitment is temporarily unavailable.' });
+  }
+}
+
+const applicantHandler = (handler: (req: Request, res: Response, identity: ApplicantIdentity) => Promise<void>) =>
+  async (req: Request, res: Response) => {
+    nocache(res);
+    try {
+      if (['POST', 'PATCH', 'DELETE'].includes(req.method) &&
+          (!origin || req.get('origin') !== origin || (req.method !== 'DELETE' && !req.is('application/json')))) {
+        throw new RecruitmentError(403, 'INVALID_ORIGIN', 'Request origin or content type is not allowed.');
+      }
+      const token = sessionCookie(req);
+      const identity = token && await auth.me(token);
+      if (!identity) throw applicantRequired();
+      await handler(req, res, identity);
+    } catch (error) { sendError(error, res); }
+  };
+
+type Staff = { id: string; email: string; fullName: string; role: string };
+const adminHandler = (handler: (req: AuthenticatedAdminRequest, res: Response, actor: Staff) => Promise<void>) =>
+  async (req: AuthenticatedAdminRequest, res: Response) => {
+    nocache(res);
+    try {
+      if (!req.adminUser) throw new RecruitmentError(401, 'ADMIN_REQUIRED', 'Please sign in as an administrator.');
+      const { id, email, name, role } = req.adminUser;
+      const actor = { id, email, fullName: name, role };
+      // Do not let the legacy in-memory Admin fallback access recruitment data.
+      await verifyJobsActor(actor);
+      await handler(req, res, actor);
+    } catch (error) { sendError(error, res); }
+  };
+
+const page = (req: Request) => readPagination(req.query.page, req.query.pageSize);
+function id(req: Request, field: string, label: string) {
+  const checked = routeId.safeParse(req.params[field]);
+  if (!checked.success) throw notFound(label);
+  return checked.data;
+}
+function body<T>(value: unknown, schema: z.ZodType<T, z.ZodTypeDef, unknown>, message: string): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new RecruitmentError(400, 'INVALID_FIELDS', message);
+  return parsed.data;
+}
+function download(res: Response, file: PrivateFile) {
+  const fallback = file.fileName.replace(/[^A-Za-z0-9 ._-]/g, '_') || 'attachment';
+  const encoded = encodeURIComponent(file.fileName).replace(/[!'()*]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+  res.set({
+    'Content-Type': file.mimeType,
+    'Content-Length': String(file.sizeBytes),
+    'Content-Disposition': "attachment; filename=\"" + fallback + "\"; filename*=UTF-8''" + encoded,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, no-store',
+  }).send(file.content);
+}
+
+export const applicantRecruitmentRoutes = Router();
+applicantRecruitmentRoutes.get('/profile', applicantHandler(async (_req, res, identity) => {
+  res.json({ success: true, data: await getProfile(identity.id), phoneRequired: phoneRequired() });
+}));
+applicantRecruitmentRoutes.patch('/profile', applicantHandler(async (req, res, identity) => {
+  const input = body(req.body, profilePatch, 'Review your profile fields. Experience may be zero and phone is optional unless required by the site.');
+  res.json({ success: true, data: await updateProfile(identity.id, input), phoneRequired: phoneRequired() });
+}));
+
+applicantRecruitmentRoutes.get('/documents', applicantHandler(async (req, res, identity) => {
+  res.json({ success: true, ...await listDocuments(identity.id, page(req)) });
+}));
+applicantRecruitmentRoutes.post('/documents', applicantHandler(async (req, res, identity) => {
+  if (typeof req.body?.contentBase64 === 'string' && req.body.contentBase64.length > Math.ceil(MAX_FILE_BYTES / 3) * 4) {
+    throw new RecruitmentError(413, 'DOCUMENT_TOO_LARGE', 'The file exceeds the 3 MiB limit.');
+  }
+  const input = body(req.body, documentInput, 'Use a valid filename and file up to 3 MiB.');
+  res.status(201).json({ success: true, data: await uploadDocument(identity.id, input) });
+}));
+applicantRecruitmentRoutes.get('/documents/:id/download', applicantHandler(async (req, res, identity) => {
+  download(res, await getOwnDocument(identity.id, id(req, 'id', 'Document')));
+}));
+applicantRecruitmentRoutes.delete('/documents/:id', applicantHandler(async (req, res, identity) => {
+  await deleteDocument(identity.id, id(req, 'id', 'Document'));
+  res.json({ success: true });
+}));
+
+applicantRecruitmentRoutes.get('/applications', applicantHandler(async (req, res, identity) => {
+  res.json({ success: true, ...await listOwnApplications(identity.id, page(req)) });
+}));
+applicantRecruitmentRoutes.post('/applications', applicantHandler(async (req, res, identity) => {
+  const input = body(req.body, applicationInput, 'Select a job and résumé, review the application, and acknowledge the privacy notice.');
+  res.status(201).json({ success: true, data: await applyForJob(identity.id, input) });
+}));
+applicantRecruitmentRoutes.get('/applications/:id', applicantHandler(async (req, res, identity) => {
+  res.json({ success: true, data: await getOwnApplication(id(req, 'id', 'Application'), identity.id) });
+}));
+
+export const adminRecruitmentRoutes = Router();
+adminRecruitmentRoutes.use((_req, res, next) => { nocache(res); next(); });
+adminRecruitmentRoutes.use(authenticateAdmin, requireRoles(['SUPER_ADMIN', 'HR_MANAGER', 'RECRUITER']));
+
+adminRecruitmentRoutes.get('/', adminHandler(async (req, res) => {
+  const filters = body({
+    jobId: queryString(req.query.jobId, 'jobId', 64),
+    status: queryString(req.query.status, 'status', 30),
+    search: queryString(req.query.search, 'search', 100),
+  }, z.object({ jobId: jobIdentifier.optional(), status: z.enum(applicationStatuses).optional(), search: z.string().optional() }),
+  'Invalid application filters.');
+  res.json({ success: true, ...await listAdminApplications(filters, page(req)) });
+}));
+adminRecruitmentRoutes.get('/:id', adminHandler(async (req, res) => {
+  res.json({ success: true, data: await getAdminApplication(id(req, 'id', 'Application')) });
+}));
+adminRecruitmentRoutes.patch('/:id/status', adminHandler(async (req, res, actor) => {
+  const input = body(req.body, statusInput, 'Select a supported application status.');
+  res.json({ success: true, data: await updateStatus(id(req, 'id', 'Application'), input.status, actor) });
+}));
+adminRecruitmentRoutes.get('/:id/notes', adminHandler(async (req, res) => {
+  res.json({ success: true, ...await listNotes(id(req, 'id', 'Application'), page(req)) });
+}));
+adminRecruitmentRoutes.post('/:id/notes', adminHandler(async (req, res, actor) => {
+  const input = body(req.body, noteInput, 'An internal note must be 1 to 1000 characters.');
+  res.status(201).json({ success: true, data: await addNote(id(req, 'id', 'Application'), input.text, actor) });
+}));
+adminRecruitmentRoutes.get('/:id/history', adminHandler(async (req, res) => {
+  res.json({ success: true, ...await listHistory(id(req, 'id', 'Application'), page(req)) });
+}));
+adminRecruitmentRoutes.get('/:id/documents/:documentId/download', adminHandler(async (req, res) => {
+  download(res, await getAttachedDocument(id(req, 'id', 'Application'), id(req, 'documentId', 'Document')));
+}));

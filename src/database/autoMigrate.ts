@@ -4,6 +4,7 @@ import { initAdminUsersTable } from '../modules/admin/auth/admin.auth.table';
 import { initAuditLogsTable } from '../modules/admin/dashboard/admin.dashboard.table';
 import { initEmployeeModuleTables } from '../modules/admin/employees/admin.employees.table';
 import { initApplicantAuthTables } from '../modules/applicant/auth/applicant.auth.table';
+import { initRecruitmentTables } from '../modules/recruitment/recruitment.table';
 
 export async function autoMigrateDatabase(): Promise<{ success: boolean; message: string }> {
   console.log('🔄 Checking PostgreSQL connection and automatic table creation...');
@@ -55,6 +56,7 @@ export async function autoMigrateDatabase(): Promise<{ success: boolean; message
     await initAuditLogsTable();
     await initEmployeeModuleTables();
     await initApplicantAuthTables();
+    await initRecruitmentTables();
 
     console.log('✅ Active Tables verified & created automatically:');
     console.log('   • admin_users (auth)');

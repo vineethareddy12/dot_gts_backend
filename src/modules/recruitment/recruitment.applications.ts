@@ -1,0 +1,210 @@
+import { randomUUID } from 'node:crypto';
+import { getDatabasePool } from '../../database/connection';
+import { readPagination, type PageRequest } from '../../shared/pagination';
+import { docFields, phoneRequired, profileFor, type ApplicantProfile, type DocumentSummary, type PrivateFile } from './recruitment.profile';
+import { collectPage, lockApplicant, notFound, RecruitmentError, transaction, type Queryable } from './recruitment.shared';
+import { nextStatus, type ApplicationInput, type ApplicationStatus } from './recruitment.validation';
+
+export interface ApplicationSummary {
+  id: string; reference: string; status: ApplicationStatus; jobId: string; jobTitle: string;
+  submittedAt: string; updatedAt: string;
+}
+export interface AdminApplicationSummary extends ApplicationSummary { fullName: string; email: string }
+type Staff = { id: string; email: string; fullName: string; role: string };
+type Filters = { jobId?: string; search?: string; status?: ApplicationStatus };
+const appFields = 'a.id, a.reference, a.status, a.job_id AS "jobId", a.job_title AS "jobTitle", ' +
+  'a.submitted_at AS "submittedAt", a.updated_at AS "updatedAt"';
+const appAdminFields = appFields + ', a.profile_snapshot->>\'fullName\' AS "fullName", a.profile_snapshot->>\'email\' AS email';
+const newest = readPagination(1, 10);
+
+export function listOwnApplications(id: string, page: PageRequest) {
+  return collectPage<ApplicationSummary>(getDatabasePool(), page, {
+    from: 'applicant_applications a', where: 'a.applicant_id = $1', values: [id], select: appFields,
+    sort: 'a.submitted_at DESC, a.id ASC', sortColumn: 'submittedAt',
+  });
+}
+
+export function listAdminApplications(filters: Filters, page: PageRequest) {
+  const values: string[] = [];
+  const clauses = ['TRUE'];
+  const bind = (value: string) => '$' + values.push(value);
+  if (filters.status) clauses.push('a.status = ' + bind(filters.status));
+  if (filters.jobId) clauses.push('a.job_id = ' + bind(filters.jobId));
+  if (filters.search) {
+    const key = bind(filters.search);
+    const candidates = ["a.reference", "a.job_title", "a.profile_snapshot->>'fullName'", "a.profile_snapshot->>'email'"];
+    clauses.push('(' + candidates.map(field => 'strpos(lower(' + field + '), lower(' + key + ')) > 0').join(' OR ') + ')');
+  }
+  return collectPage<AdminApplicationSummary>(getDatabasePool(), page, {
+    from: 'applicant_applications a', where: clauses.join(' AND '), values, select: appAdminFields,
+    sort: 'a.submitted_at DESC, a.id ASC', sortColumn: 'submittedAt',
+  });
+}
+
+async function applicationDocs(db: Queryable, appId: string) {
+  const result = await db.query<DocumentSummary>(
+    'SELECT ' + docFields + ', true AS attached FROM applicant_application_documents ad ' +
+    'JOIN applicant_documents d ON d.id = ad.document_id AND d.applicant_id = ad.applicant_id ' +
+    'WHERE ad.application_id = $1 ORDER BY ad.position ASC LIMIT 10', [appId],
+  );
+  return result.rows;
+}
+
+async function appDetails<T extends ApplicationSummary>(db: Queryable, id: string, applicantId?: string) {
+  const scope = applicantId ? ' AND a.applicant_id = $2' : '';
+  const values = applicantId ? [id, applicantId] : [id];
+  const result = await db.query<T & { profile: ApplicantProfile }>(
+    'SELECT ' + (applicantId ? appFields : appAdminFields) + ', a.profile_snapshot AS profile ' +
+    'FROM applicant_applications a WHERE a.id = $1' + scope, values,
+  );
+  if (!result.rows[0]) throw notFound('Application');
+  return { ...result.rows[0], documents: await applicationDocs(db, id) };
+}
+
+export const getOwnApplication = (id: string, applicantId: string) =>
+  appDetails<ApplicationSummary>(getDatabasePool(), id, applicantId);
+
+export function applyForJob(applicantId: string, input: ApplicationInput) {
+  return transaction(async (client) => {
+    await lockApplicant(client, applicantId);
+    const existing = await client.query(
+      'SELECT 1 FROM applicant_applications WHERE applicant_id = $1 AND job_id = $2', [applicantId, input.jobId],
+    );
+    if (existing.rows.length) throw duplicate();
+
+    // A close or edit must finish before we decide visibility, or wait until submission commits.
+    const job = await client.query<{ id: string; title: string }>(
+      `SELECT id, title FROM job_postings WHERE id = $1 AND status = 'open'
+       AND (deadline IS NULL OR deadline >= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date) FOR SHARE`,
+      [input.jobId],
+    );
+    if (!job.rows[0]) throw new RecruitmentError(409, 'JOB_NOT_OPEN', 'This job is no longer accepting applications.');
+
+    const profile = await profileFor(client, applicantId);
+    if (!profile.fullName.trim() || !profile.email || (phoneRequired() && !profile.phone)) {
+      throw new RecruitmentError(400, 'PROFILE_INCOMPLETE', 'Complete the required profile fields before applying.');
+    }
+
+    const ids = [input.resumeId, ...input.certificateIds];
+    const attached = await client.query<{ id: string; kind: string }>(
+      'SELECT id, kind FROM applicant_documents WHERE applicant_id = $1 AND id = ANY($2::uuid[])', [applicantId, ids],
+    );
+    const kindById = new Map(attached.rows.map(row => [row.id, row.kind]));
+    if (kindById.get(input.resumeId) !== 'RESUME' ||
+        input.certificateIds.some(id => kindById.get(id) !== 'CERTIFICATE')) {
+      throw new RecruitmentError(400, 'INVALID_APPLICATION_DOCUMENTS', 'Select a résumé and any optional certificates from your own documents.');
+    }
+
+    const id = randomUUID();
+    const reference = 'GTS-' + new Date().getUTCFullYear() + '-' + id.replace(/-/g, '').toUpperCase();
+    const result = await client.query(
+      `INSERT INTO applicant_applications (id, reference, applicant_id, job_id, job_title, profile_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb) ON CONFLICT (applicant_id, job_id) DO NOTHING RETURNING id`,
+      [id, reference, applicantId, job.rows[0].id, job.rows[0].title, JSON.stringify(profile)],
+    );
+    if (!result.rows.length) throw duplicate();
+    await client.query(
+      `INSERT INTO applicant_application_documents (application_id, document_id, applicant_id, position)
+       SELECT $1, d.document_id, $2, (d.position - 1)::smallint
+       FROM unnest($3::uuid[]) WITH ORDINALITY AS d(document_id, position)`, [id, applicantId, ids],
+    );
+    await client.query(
+      "INSERT INTO applicant_application_history (id, application_id, to_status) VALUES ($1, $2, 'SUBMITTED')",
+      [randomUUID(), id],
+    );
+    return appDetails<ApplicationSummary>(client, id, applicantId);
+  });
+}
+
+const duplicate = () => new RecruitmentError(409, 'ALREADY_APPLIED', 'You have already applied for this job.');
+
+interface ReviewNote { id: string; text: string; actorName: string; createdAt: string }
+interface ReviewHistory { id: string; fromStatus: ApplicationStatus | null; toStatus: ApplicationStatus; actorName: string | null; createdAt: string }
+const noteFields = 'id, text, actor_name AS "actorName", created_at AS "createdAt"';
+const historyFields = 'id, from_status AS "fromStatus", to_status AS "toStatus", actor_name AS "actorName", created_at AS "createdAt"';
+
+async function checkApplication(db: Queryable, id: string) {
+  const result = await db.query('SELECT 1 FROM applicant_applications WHERE id = $1', [id]);
+  if (!result.rows[0]) throw notFound('Application');
+}
+
+const pageTimeline = <T>(db: Queryable, id: string, page: PageRequest, table: string, select: string) =>
+  collectPage<T>(db, page, {
+    from: table, where: 'application_id = $1', values: [id], select,
+    sort: 'created_at DESC, id ASC', sortColumn: 'createdAt',
+  });
+
+export async function listNotes(id: string, page: PageRequest) {
+  const db = getDatabasePool();
+  await checkApplication(db, id);
+  return pageTimeline<ReviewNote>(db, id, page, 'applicant_application_notes', noteFields);
+}
+
+export async function listHistory(id: string, page: PageRequest) {
+  const db = getDatabasePool();
+  await checkApplication(db, id);
+  return pageTimeline<ReviewHistory>(db, id, page, 'applicant_application_history', historyFields);
+}
+
+async function adminDetails(db: Queryable, id: string) {
+  const app = await appDetails<AdminApplicationSummary>(db, id);
+  const notes = await pageTimeline<ReviewNote>(db, id, newest, 'applicant_application_notes', noteFields);
+  const history = await pageTimeline<ReviewHistory>(db, id, newest, 'applicant_application_history', historyFields);
+  return {
+    ...app, notes: notes.data, history: history.data, nextStatuses: nextStatus[app.status],
+    notesPagination: notes.pagination, historyPagination: history.pagination,
+  };
+}
+
+export const getAdminApplication = (id: string) => adminDetails(getDatabasePool(), id);
+
+async function lockReviewer(db: Queryable, actor: Staff) {
+  const result = await db.query(
+    `SELECT id FROM admin_users WHERE id = $1 AND lower(email) = lower($2) AND is_active
+       AND role IN ('SUPER_ADMIN','HR_MANAGER','RECRUITER') FOR SHARE`, [actor.id, actor.email],
+  );
+  if (!result.rows[0]) throw new RecruitmentError(403, 'ADMIN_REQUIRED', 'An active recruitment administrator is required.');
+}
+
+export function updateStatus(id: string, status: ApplicationStatus, actor: Staff) {
+  return transaction(async (client) => {
+    await lockReviewer(client, actor);
+    const row = (await client.query<{status: ApplicationStatus}>(
+      'SELECT status FROM applicant_applications WHERE id = $1 FOR UPDATE', [id],
+    )).rows[0];
+    if (!row) throw notFound('Application');
+    if (row.status === status) return adminDetails(client, id);
+    if (!nextStatus[row.status].includes(status)) {
+      throw new RecruitmentError(409, 'STATUS_TRANSITION', 'This application cannot move to the requested status.');
+    }
+    await client.query('UPDATE applicant_applications SET status = $2, updated_at = now() WHERE id = $1', [id, status]);
+    await client.query(
+      `INSERT INTO applicant_application_history (id, application_id, from_status, to_status, actor_id, actor_name)
+       VALUES ($1, $2, $3, $4, $5, $6)`, [randomUUID(), id, row.status, status, actor.id, actor.fullName],
+    );
+    return adminDetails(client, id);
+  });
+}
+
+export function addNote(id: string, text: string, actor: Staff) {
+  return transaction(async (client) => {
+    await lockReviewer(client, actor);
+    await checkApplication(client, id);
+    const result = await client.query<ReviewNote>(
+      `INSERT INTO applicant_application_notes (id, application_id, actor_id, actor_name, text)
+       VALUES ($1, $2, $3, $4, $5) RETURNING ${noteFields}`, [randomUUID(), id, actor.id, actor.fullName, text],
+    );
+    return result.rows[0];
+  });
+}
+
+export async function getAttachedDocument(appId: string, docId: string): Promise<PrivateFile> {
+  const result = await getDatabasePool().query<PrivateFile>(
+    `SELECT d.file_name AS "fileName", d.mime_type AS "mimeType", d.size_bytes AS "sizeBytes", d.content
+       FROM applicant_application_documents ad JOIN applicant_documents d
+       ON d.id = ad.document_id AND d.applicant_id = ad.applicant_id
+       WHERE ad.application_id = $1 AND ad.document_id = $2`, [appId, docId],
+  );
+  if (!result.rows[0]) throw notFound('Document');
+  return result.rows[0];
+}

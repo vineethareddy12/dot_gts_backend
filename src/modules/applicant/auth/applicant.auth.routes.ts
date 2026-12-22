@@ -47,7 +47,7 @@ function rateLimit(store: LimitStore, key: string, limit: number) {
   return entry.count <= limit;
 }
 
-function sessionCookie(req: Request) {
+export function sessionCookie(req: Request) {
   const values = (req.headers.cookie ?? '').split(';').map((part) => part.trim())
     .filter((part) => part.startsWith(COOKIE + '='));
   if (values.length !== 1) return null;
