@@ -117,7 +117,10 @@ export function createApplicantResetMail(config = process.env) {
   const rawAllowlist = config.APPLICANT_RESET_EMAIL_ALLOWLIST;
   const allowlist = rawAllowlist === undefined ? undefined :
     new Set(rawAllowlist.split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean));
-  const allows = (email: string) => !allowlist || allowlist.has(email);
+  // Deploy-time override for rollout, without needing to delete the test allowlist.
+  // The recovery service still requires an active applicant before creating a token.
+  const allRegistered = config.APPLICANT_RESET_EMAIL_SCOPE === 'all_registered';
+  const allows = (email: string) => allRegistered || !allowlist || allowlist.has(email);
   if (config.APPLICANT_RESET_EMAIL_PROVIDER === 'brevo') {
     const key = config.APPLICANT_RESET_BREVO_API_KEY?.trim();
     const sender = parseSender(config.APPLICANT_RESET_EMAIL_FROM?.trim() ?? '');

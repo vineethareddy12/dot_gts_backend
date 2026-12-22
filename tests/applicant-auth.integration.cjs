@@ -166,6 +166,9 @@ async function main() {
     await auth('reset-password', 400, { body: { token: expired, password: newPassword } });
     await pool.query("UPDATE applicant_accounts SET status = 'DISABLED' WHERE id = $1", [created.json.data.id]);
     await auth('login', 401, { body: { ...credentials, password: newPassword } });
+    assert.deepEqual((await auth('forgot-password', 200, { body: { email: fixture.email } })).json, forgot.json);
+    await wait(100);
+    assert.equal(emails.length, 2, 'Disabled applicant may not receive recovery mail');
 
     const unavailable = await fetch('http://127.0.0.1:' + mountedServer.address().port +
       '/api/v1/applicant/auth/forgot-password', {
@@ -229,6 +232,19 @@ async function main() {
     assert.ok(brevo);
     assert.equal(brevo.allows('qa@example.test'), true);
     assert.equal(brevo.allows('not-qa@example.test'), false);
+    assert.equal(createApplicantResetMail({
+      ...brevoConfig, APPLICANT_RESET_EMAIL_SCOPE: 'all',
+    }).allows('not-qa@example.test'), false);
+    assert.equal(createApplicantResetMail({
+      ...brevoConfig, APPLICANT_RESET_EMAIL_ALLOWLIST: '',
+    }).allows('qa@example.test'), false);
+    assert.equal(createApplicantResetMail({
+      ...brevoConfig, APPLICANT_RESET_EMAIL_SCOPE: 'all_registered',
+    }).allows('not-qa@example.test'), true);
+    assert.equal(createApplicantResetMail({
+      ...brevoConfig, APPLICANT_RESET_EMAIL_SCOPE: 'all_registered',
+      APPLICANT_RESET_EMAIL_ENABLED: 'false',
+    }), undefined);
     assert.equal(createApplicantResetMail({
       ...brevoConfig, APPLICANT_RESET_BREVO_API_KEY: '',
     }), undefined);
