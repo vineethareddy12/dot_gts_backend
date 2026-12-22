@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDatabasePool } from '../../../database/connection';
+import { pageMetadata, type PageRequest } from '../../../shared/pagination';
 import type { JobFields, JobFilters } from './admin.jobs.validation';
 
 export type Actor = { id: string; email: string };
@@ -26,23 +27,61 @@ export async function verifyJobsActor(actor: Actor) {
   if (!result.rows[0]?.allowed) throw new JobsError(403, 'An active administrator account is required.');
 }
 
-export async function listAdminJobs(filters: JobFilters) {
+export async function listAdminJobs(filters: JobFilters, pagination: PageRequest) {
   const clauses: string[] = [];
-  const values: string[] = [];
+  const values: unknown[] = [];
+  const bind = (value: unknown) => '$' + values.push(value);
   if (filters.q) {
-    values.push(filters.q);
-    clauses.push('(strpos(lower(title), lower($1)) > 0 OR strpos(lower(department), lower($1)) > 0 OR strpos(lower(location), lower($1)) > 0)');
+    const param = bind(filters.q);
+    clauses.push('(strpos(lower(title), lower(' + param + ')) > 0 OR strpos(lower(department), lower(' + param +
+      ')) > 0 OR strpos(lower(location), lower(' + param + ')) > 0 OR EXISTS (' +
+      'SELECT 1 FROM jsonb_array_elements_text(technical_skills) skill(value) ' +
+      'WHERE strpos(lower(skill.value), lower(' + param + ')) > 0))');
   }
+  for (const [column, value] of [
+    ['department', filters.department], ['employment_type', filters.employmentType],
+    ['work_mode', filters.workMode], ['location', filters.location],
+  ]) {
+    if (value) clauses.push('lower(btrim(' + column + ')) = lower(' + bind(value) + ')');
+  }
+  if (filters.featured !== undefined) clauses.push('is_featured = ' + bind(filters.featured === 'true'));
+  const published = "status = 'open' AND (deadline IS NULL OR deadline >= " + today + ")";
+  const expired = "status = 'open' AND deadline < " + today;
   switch (filters.status) {
     case 'draft': clauses.push("status = 'draft'"); break;
     case 'closed': clauses.push("status = 'closed'"); break;
-    case 'published': clauses.push(`status = 'open' AND (deadline IS NULL OR deadline >= ${today})`); break;
-    case 'expired': clauses.push(`status = 'open' AND deadline < ${today}`); break;
+    case 'published': clauses.push(published); break;
+    case 'expired': clauses.push(expired); break;
   }
   const where = clauses.length ? 'WHERE ' + clauses.join(' AND ') : '';
-  const result = await getDatabasePool().query(`SELECT ${cols} FROM job_postings ${where}
-    ORDER BY updated_at DESC, id ASC`, values);
-  return result.rows;
+  const pool = getDatabasePool();
+  const [result, totals, departments, locations] = await Promise.all([
+    pool.query('SELECT ' + cols + ' FROM job_postings ' + where +
+      ' ORDER BY updated_at DESC, id ASC LIMIT $' + (values.length + 1) + ' OFFSET $' + (values.length + 2),
+      [...values, pagination.pageSize, pagination.offset]),
+    pool.query('SELECT COUNT(*)::int AS "all",' +
+      "COUNT(*) FILTER (WHERE status = 'draft')::int AS draft," +
+      "COUNT(*) FILTER (WHERE status = 'closed')::int AS closed," +
+      "COUNT(*) FILTER (WHERE " + published + ")::int AS published," +
+      "COUNT(*) FILTER (WHERE " + expired + ")::int AS expired," +
+      "COUNT(*) FILTER (WHERE " + (clauses.length ? clauses.join(' AND ') : 'TRUE') + ")::int AS matching FROM job_postings", values),
+    pool.query("SELECT min(btrim(department)) AS value FROM job_postings WHERE btrim(department) <> '' " +
+      "AND (strpos(lower(department), lower($1)) > 0 OR $1 = '') " +
+      "GROUP BY lower(btrim(department)) ORDER BY lower(btrim(department)) LIMIT 10", [filters.department ?? '']),
+    pool.query("SELECT min(btrim(location)) AS value FROM job_postings WHERE btrim(location) <> '' " +
+      "AND (strpos(lower(location), lower($1)) > 0 OR $1 = '') " +
+      "GROUP BY lower(btrim(location)) ORDER BY lower(btrim(location)) LIMIT 10", [filters.location ?? '']),
+  ]);
+  const { matching, ...statusCounts } = totals.rows[0];
+  return {
+    data: result.rows,
+    pagination: pageMetadata(pagination, matching),
+    statusCounts,
+    facets: {
+      departments: departments.rows.map(({ value }) => value as string),
+      locations: locations.rows.map(({ value }) => value as string),
+    },
+  };
 }
 
 export async function getAdminJob(id: string) {

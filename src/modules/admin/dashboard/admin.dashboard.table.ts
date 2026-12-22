@@ -3,6 +3,7 @@
 // Table: `audit_logs`
 // =====================================================================
 
+import { pageMetadata, type PageRequest } from '../../../shared/pagination';
 import { getDatabasePool } from '../../../database/connection';
 
 export interface AuditRecord {
@@ -111,29 +112,21 @@ export const auditLogsTable = {
     return record;
   },
 
-  /**
-   * SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT $1
-   */
-  async getRecent(limit = 15): Promise<AuditRecord[]> {
+  async getRecent(page: PageRequest, loginsOnly: boolean) {
     try {
       const pool = getDatabasePool();
-      const res = await pool.query(
-        `SELECT id, category, action, actor_id AS "actorId", actor_name AS "actorName",
-                actor_role AS "actorRole", target_type AS "targetType", target_id AS "targetId",
-                target_title AS "targetTitle", details, ip_address AS "ipAddress",
-                user_agent AS "userAgent", timestamp
-         FROM audit_logs
-         ORDER BY timestamp DESC
-         LIMIT $1`,
-        [limit]
-      );
-      if (res.rows.length > 0) {
-        return res.rows as AuditRecord[];
-      }
+      const where = loginsOnly ? "WHERE action LIKE '%LOGIN%'" : '';
+      const [count, res] = await Promise.all([
+        pool.query('SELECT COUNT(*)::int AS total FROM audit_logs ' + where),
+        pool.query('SELECT id, category, action, actor_id AS "actorId", actor_name AS "actorName",' +
+          'actor_role AS "actorRole", target_type AS "targetType", target_id AS "targetId",' +
+          'target_title AS "targetTitle", details, timestamp FROM audit_logs ' + where +
+          ' ORDER BY timestamp DESC, id ASC LIMIT $1 OFFSET $2', [page.pageSize, page.offset]),
+      ]);
+      return { data: res.rows as AuditRecord[], pagination: pageMetadata(page, count.rows[0].total) };
     } catch {
-      // In-memory fallback
+      const records = loginsOnly ? inMemoryLogs.filter((record) => record.action.includes('LOGIN')) : inMemoryLogs;
+      return { data: records.slice(page.offset, page.offset + page.pageSize), pagination: pageMetadata(page, records.length) };
     }
-
-    return inMemoryLogs.slice(0, limit);
   },
 };

@@ -3,6 +3,7 @@
 // Real database queries on `admin_users` and `audit_logs` tables
 // ============================================================
 
+import type { PageRequest } from '../../../shared/pagination';
 import { auditLogsTable } from './admin.dashboard.table';
 import { DashboardStats, ActivityLogEntry } from './admin.dashboard.types';
 import { getDatabasePool } from '../../../database/connection';
@@ -51,9 +52,9 @@ class AdminDashboardService {
     return stats;
   }
 
-  async getRecentActivities(limit = 15): Promise<ActivityLogEntry[]> {
-    const logs = await auditLogsTable.getRecent(limit);
-    return logs.map((log) => ({
+  async getRecentActivities(page: PageRequest, loginsOnly: boolean) {
+    const logs = await auditLogsTable.getRecent(page, loginsOnly);
+    const data: ActivityLogEntry[] = logs.data.map((log) => ({
       id: log.id,
       action: log.action,
       actorName: log.actorName,
@@ -64,6 +65,7 @@ class AdminDashboardService {
       timestamp: log.timestamp,
       details: log.details || '',
     }));
+    return { data, pagination: logs.pagination };
   }
 }
 

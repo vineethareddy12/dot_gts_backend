@@ -3,6 +3,7 @@
 // ============================================================
 
 import { Request, Response, NextFunction } from 'express';
+import { readPagination, PaginationError } from '../../../shared/pagination';
 import { adminDashboardService } from './admin.dashboard.service';
 
 export const adminDashboardController = {
@@ -23,9 +24,10 @@ export const adminDashboardController = {
    */
   async getRecentActivities(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const limit = parseInt(req.query.limit as string) || 15;
-      const activities = await adminDashboardService.getRecentActivities(limit);
-      res.status(200).json({ success: true, data: activities });
+      const { page, pageSize, limit, kind } = req.query;
+      if (kind !== undefined && kind !== 'all' && kind !== 'logins') throw new PaginationError('Invalid activity type.');
+      const activities = await adminDashboardService.getRecentActivities(readPagination(page, pageSize ?? limit), kind === 'logins');
+      res.status(200).json({ success: true, ...activities });
     } catch (err) {
       next(err);
     }

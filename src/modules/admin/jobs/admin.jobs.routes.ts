@@ -3,6 +3,7 @@ import {
   authenticateAdmin, type AuthenticatedAdminRequest,
 } from '../../../shared/middlewares/admin.auth.middleware';
 import { requireRoles } from '../../../shared/middlewares/rbac.middleware';
+import { readPagination, PaginationError } from '../../../shared/pagination';
 import { jobFields, jobFilters } from './admin.jobs.validation';
 import {
   createJobDraft, getAdminJob, JobsError, listAdminJobs, setJobVisibility,
@@ -22,8 +23,8 @@ const protectedHandler = (handler: Handler) => async (req: AuthenticatedAdminReq
     await verifyJobsActor(actor);
     await handler(req, res, actor);
   } catch (error) {
-    const known = error instanceof JobsError;
-    res.status(known ? error.status : 503).json({
+    const known = error instanceof JobsError || error instanceof PaginationError;
+    res.status(error instanceof JobsError ? error.status : error instanceof PaginationError ? error.statusCode : 503).json({
       message: known ? error.message : 'Job posting is temporarily unavailable.',
     });
   }
@@ -46,7 +47,7 @@ const editorBody = (req: AuthenticatedAdminRequest) => {
 router.get('/', protectedHandler(async (req, res) => {
   const validation = jobFilters.safeParse(req.query);
   if (!validation.success) throw new JobsError(400, 'Invalid job filters.');
-  res.json({ data: await listAdminJobs(validation.data) });
+  res.json(await listAdminJobs(validation.data, readPagination(req.query.page, req.query.pageSize)));
 }));
 router.get('/:id', protectedHandler(async (req, res) => {
   const job = await getAdminJob(jobId(req));

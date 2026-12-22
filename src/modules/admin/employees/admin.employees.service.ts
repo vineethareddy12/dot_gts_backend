@@ -10,6 +10,7 @@
 // =====================================================================
 
 import crypto from 'crypto';
+import { pageMetadata, type PageRequest } from '../../../shared/pagination';
 import { getDatabasePool } from '../../../database/connection';
 import { generateNextEmployeeCode, resequenceEmployeeCodes, EmployeeRecord } from './admin.employees.table';
 import { auditLogsTable } from '../dashboard/admin.dashboard.table';
@@ -36,8 +37,7 @@ export interface EmployeeFilterQuery {
   department?: string;
   status?: string;
   idCardStatus?: string;
-  page?: number;
-  limit?: number;
+  pagination: PageRequest;
 }
 
 class AdminEmployeeService {
@@ -46,9 +46,7 @@ class AdminEmployeeService {
    */
   async getEmployees(query: EmployeeFilterQuery) {
     const pool = getDatabasePool();
-    const page = Math.max(1, query.page || 1);
-    const limit = Math.max(1, Math.min(100, query.limit || 10));
-    const offset = (page - 1) * limit;
+    const { pageSize, offset } = query.pagination;
 
     const conditions: string[] = [];
     const values: any[] = [];
@@ -107,21 +105,16 @@ class AdminEmployeeService {
         updated_at AS "updatedAt"
       FROM employees
       ${whereClause}
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id ASC
       LIMIT $${idx} OFFSET $${idx + 1};
     `;
 
-    values.push(limit, offset);
+    values.push(pageSize, offset);
     const result = await pool.query(sql, values);
 
     return {
       employees: result.rows as EmployeeRecord[],
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
+      pagination: { ...pageMetadata(query.pagination, total), limit: pageSize },
     };
   }
 
@@ -782,10 +775,15 @@ class AdminEmployeeService {
   /**
    * Fetch departments list
    */
-  async getDepartments() {
+  async getDepartments(pagination: PageRequest, q = '') {
     const pool = getDatabasePool();
-    const res = await pool.query(`SELECT id, name, code, description FROM departments ORDER BY name ASC;`);
-    return res.rows;
+    const where = "WHERE $1 = '' OR strpos(lower(name), lower($1)) > 0";
+    const [count, rows] = await Promise.all([
+      pool.query('SELECT COUNT(*)::int AS total FROM departments ' + where, [q]),
+      pool.query('SELECT id, name, code, description FROM departments ' + where +
+        ' ORDER BY lower(name), id ASC LIMIT $2 OFFSET $3', [q, pagination.pageSize, pagination.offset]),
+    ]);
+    return { data: rows.rows, pagination: pageMetadata(pagination, count.rows[0].total) };
   }
 }
 

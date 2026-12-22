@@ -3,6 +3,7 @@
 // =====================================================================
 
 import { Request, Response } from 'express';
+import { readPagination, queryString } from '../../../shared/pagination';
 import { adminEmployeeService } from './admin.employees.service';
 import { AuthenticatedAdminRequest } from '../../../shared/middlewares/admin.auth.middleware';
 
@@ -12,14 +13,13 @@ export const adminEmployeeController = {
    */
   async list(req: Request, res: Response): Promise<void> {
     try {
-      const { search, department, status, idCardStatus, page, limit } = req.query;
+      const { search, department, status, idCardStatus, page, pageSize, limit } = req.query;
       const data = await adminEmployeeService.getEmployees({
-        search: search as string,
-        department: department as string,
-        status: status as string,
-        idCardStatus: idCardStatus as string,
-        page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 10,
+        search: queryString(search, 'search'),
+        department: queryString(department, 'department', 120),
+        status: queryString(status, 'status', 32),
+        idCardStatus: queryString(idCardStatus, 'idCardStatus', 32),
+        pagination: readPagination(page, pageSize ?? limit),
       });
       res.status(200).json({ success: true, data });
     } catch (err: any) {
@@ -30,10 +30,11 @@ export const adminEmployeeController = {
   /**
    * GET /api/v1/admin/employees/departments
    */
-  async departments(_req: Request, res: Response): Promise<void> {
+  async departments(req: Request, res: Response): Promise<void> {
     try {
-      const data = await adminEmployeeService.getDepartments();
-      res.status(200).json({ success: true, data });
+      const { page, pageSize, q } = req.query;
+      const result = await adminEmployeeService.getDepartments(readPagination(page, pageSize), queryString(q, 'q', 120));
+      res.status(200).json({ success: true, ...result });
     } catch (err: any) {
       res.status(err.statusCode || 500).json({ success: false, message: err.message });
     }

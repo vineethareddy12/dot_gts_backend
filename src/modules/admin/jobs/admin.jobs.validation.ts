@@ -27,6 +27,11 @@ export const jobFields = z.object({
 export const jobFilters = z.object({
   q: z.string().trim().max(150).optional(),
   status: z.enum(['draft', 'published', 'expired', 'closed']).optional(),
+  department: z.string().trim().max(100).optional(),
+  employmentType: z.string().trim().max(25).optional(),
+  workMode: z.string().trim().max(25).optional(),
+  location: z.string().trim().max(100).optional(),
+  featured: z.enum(['true', 'false']).optional(),
 });
 export type JobFields = z.infer<typeof jobFields>;
 export type JobFilters = z.infer<typeof jobFilters>;
