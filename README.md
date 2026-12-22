@@ -1,3 +1,3 @@
 # DotGTSInfo backend
 
-Staging source for GTSInfo. Set environment variables in your hosting dashboard. Keep credentials, uploaded files, and real candidate data out of Git.
+Express + TypeScript + PostgreSQL. This repository includes the existing GTSInfo API and Admin Jobs/public Careers routes. Keep all credentials in the host environment. The Render blueprint is for isolated staging only. Do not run seed scripts against staging or production.

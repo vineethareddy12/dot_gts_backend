@@ -1,0 +1,10 @@
+
+
+# Local-only files
+.env*
+!.env.example
+node_modules/
+.next*/
+dist/
+uploads/
+*.tsbuildinfo
