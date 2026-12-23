@@ -8,7 +8,7 @@ const today = "(now() AT TIME ZONE 'Asia/Kolkata')::date";
 const cols = `id, slug, title, department, employment_type AS "employmentType",
  location, work_mode AS "workMode", experience, openings, salary_range AS "salaryRange",
  deadline::text AS deadline, status, is_featured AS "isFeatured", summary,
- responsibilities, qualifications, technical_skills AS "technicalSkills",
+ responsibilities, qualifications, technical_skills AS "technicalSkills", application_requirements AS "applicationRequirements",
  created_at AS "createdAt", updated_at AS "updatedAt",
  (status = 'open' AND deadline < ${today}) IS TRUE AS "isExpired"`;
 
@@ -93,7 +93,7 @@ const valuesFor = (fields: JobFields) => [
   fields.title, fields.department, fields.employmentType, fields.location,
   fields.workMode, fields.experience, fields.openings, fields.salaryRange,
   fields.deadline, fields.isFeatured, fields.summary,
-  JSON.stringify(fields.responsibilities), JSON.stringify(fields.qualifications), JSON.stringify(fields.technicalSkills),
+  JSON.stringify(fields.responsibilities), JSON.stringify(fields.qualifications), JSON.stringify(fields.technicalSkills), fields.applicationRequirements === undefined ? null : JSON.stringify(fields.applicationRequirements),
 ];
 
 export async function createJobDraft(actor: Actor, fields: JobFields) {
@@ -105,12 +105,12 @@ export async function createJobDraft(actor: Actor, fields: JobFields) {
     INSERT INTO job_postings (
       id, slug, status, title, department, employment_type, location, work_mode, experience,
       openings, salary_range, deadline, is_featured, summary,
-      responsibilities, qualifications, technical_skills, created_by
+      responsibilities, qualifications, technical_skills, application_requirements, created_by
     )
     SELECT $1::varchar, $2::varchar, 'draft', $3::varchar, $4::varchar, $5::varchar,
       $6::varchar, $7::varchar, $8::varchar, $9::integer, $10::varchar, $11::date,
       $12::boolean, $13::text,
-      $14::jsonb, $15::jsonb, $16::jsonb, $17::varchar WHERE ${activeAdmin('$17', '$18')}
+      $14::jsonb, $15::jsonb, $16::jsonb, COALESCE($17::jsonb, '{"profileFields":[],"documentKinds":[]}'::jsonb), $18::varchar WHERE ${activeAdmin('$18', '$19')}
     RETURNING ${cols}`, [id, slug, ...valuesFor(fields), actor.id, actor.email]);
   if (!result.rows[0]) throw new JobsError(403, 'An active administrator account is required.');
   return result.rows[0];
@@ -122,8 +122,9 @@ export async function updateAdminJob(actor: Actor, id: string, fields: JobFields
       location = $5, work_mode = $6, experience = $7, openings = $8,
       salary_range = $9, deadline = $10::date, is_featured = $11, summary = $12,
       responsibilities = $13::jsonb, qualifications = $14::jsonb, technical_skills = $15::jsonb,
+      application_requirements = COALESCE($16::jsonb, application_requirements),
       updated_at = now()
-    WHERE id = $1 AND ${activeAdmin('$16', '$17')}
+    WHERE id = $1 AND ${activeAdmin('$17', '$18')}
       AND (status <> 'open' OR ((deadline IS NULL OR deadline >= ${today})
         AND ($10::date IS NULL OR $10::date >= ${today})))
     RETURNING ${cols}`, [id, ...valuesFor(fields), actor.id, actor.email]);

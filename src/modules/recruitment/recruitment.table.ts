@@ -1,6 +1,8 @@
 import { getDatabasePool } from '../../database/connection';
 
 export const recruitmentSchema = `
+ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS application_requirements jsonb NOT NULL DEFAULT '{"profileFields":[],"documentKinds":[]}'::jsonb CHECK (jsonb_typeof(application_requirements) = 'object');
+
 CREATE TABLE IF NOT EXISTS applicant_profiles (
   applicant_id uuid PRIMARY KEY REFERENCES applicant_accounts(id) ON DELETE CASCADE,
   phone varchar(24),
@@ -10,6 +12,13 @@ CREATE TABLE IF NOT EXISTS applicant_profiles (
   location varchar(150),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS college varchar(250);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS graduation_year smallint CHECK (graduation_year BETWEEN 1900 AND 2100);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS employer varchar(250);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS linkedin_url varchar(500);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS github_url varchar(500);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS portfolio_url varchar(500);
 
 CREATE TABLE IF NOT EXISTS applicant_documents (
   id uuid PRIMARY KEY,
@@ -22,6 +31,9 @@ CREATE TABLE IF NOT EXISTS applicant_documents (
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (id, applicant_id),
   CHECK (kind <> 'RESUME' OR mime_type = 'application/pdf')
+);
+ALTER TABLE applicant_documents ADD COLUMN IF NOT EXISTS document_category text CHECK (
+  document_category IS NULL OR (document_category IN ('EDUCATIONAL_CERTIFICATE','INTERNSHIP_CERTIFICATE','EXPERIENCE_CERTIFICATE','SUPPORTING_DOCUMENT') AND kind = 'CERTIFICATE')
 );
 CREATE INDEX IF NOT EXISTS applicant_documents_owner_created_idx ON applicant_documents (applicant_id, created_at DESC, id);
 
@@ -39,6 +51,7 @@ CREATE TABLE IF NOT EXISTS applicant_applications (
   UNIQUE (applicant_id, job_id),
   UNIQUE (id, applicant_id)
 );
+ALTER TABLE applicant_applications ADD COLUMN IF NOT EXISTS requirements_snapshot jsonb NOT NULL DEFAULT '{"profileFields":[],"documentKinds":[]}'::jsonb CHECK (jsonb_typeof(requirements_snapshot) = 'object');
 CREATE INDEX IF NOT EXISTS applicant_applications_owner_submit_idx ON applicant_applications (applicant_id, submitted_at DESC, id);
 CREATE INDEX IF NOT EXISTS applicant_applications_status_submit_idx ON applicant_applications (status, submitted_at DESC, id);
 CREATE INDEX IF NOT EXISTS applicant_applications_job_submit_idx ON applicant_applications (job_id, submitted_at DESC, id);

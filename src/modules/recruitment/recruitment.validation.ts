@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { applicantPhoneSchema } from '../applicant/auth/applicant.phone';
+import { documentKinds } from './recruitment.requirements';
 
 export const MAX_FILE_BYTES = 3 * 1024 * 1024;
 export const MAX_DOCUMENTS = 20;
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
-export const documentKinds = ['RESUME', 'CERTIFICATE'] as const;
+
 export const applicationStatuses = ['SUBMITTED', 'UNDER_REVIEW', 'SHORTLISTED', 'REJECTED'] as const;
 export type ApplicationStatus = typeof applicationStatuses[number];
 export const nextStatus: Record<ApplicationStatus, ApplicationStatus[]> = {
@@ -18,11 +19,18 @@ export const routeId = z.string().uuid().transform((input) => input.toLowerCase(
 export const jobIdentifier = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);
 const line = (max: number) => z.string().trim().max(max).refine(value => !/[\x00-\x1f\x7f]/.test(value));
 const para = (max: number) => z.string().trim().max(max).refine(value => !/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/.test(value));
+const webUrl = line(500).refine(value => { if (!value) return true; try {const u=new URL(value);return u.protocol==='https:' && !u.username && !u.password && Boolean(u.hostname);} catch {return false;} }, 'Enter a valid HTTPS URL.');
 const optionalText = (schema: z.ZodType<string>) => schema.nullable().optional().transform(value => value === '' ? null : value);
 export const profilePatch = z.object({
   fullName: z.string().trim().min(2).max(100).refine(value => !/[\x00-\x1f\x7f]/.test(value)).optional(),
   phone: applicantPhoneSchema.optional(),
   education: optionalText(para(500)),
+  college: optionalText(line(250)),
+  graduationYear: z.number().int().min(1900).max(2100).nullable().optional(),
+  employer: optionalText(line(250)),
+  linkedinUrl: optionalText(webUrl),
+  githubUrl: optionalText(webUrl),
+  portfolioUrl: optionalText(webUrl),
   skills: z.array(z.string().trim().min(1).max(60).refine(value => !/[\x00-\x1f\x7f]/.test(value))).max(30).optional()
     .transform(value => value && Array.from(new Map(value.map(skill => [skill.toLowerCase(), skill])).values())),
   experienceYears: z.number().min(0).max(60).multipleOf(0.1).nullable().optional(),

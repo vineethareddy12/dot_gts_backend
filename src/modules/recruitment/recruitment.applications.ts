@@ -1,3 +1,4 @@
+import { applicationRequirementsSchema, requiredValuePresent, type ApplicationRequirements, type DocumentKind } from './recruitment.requirements';
 import { isApplicantPhone } from '../applicant/auth/applicant.phone';
 import { randomUUID } from 'node:crypto';
 import { getDatabasePool } from '../../database/connection';
@@ -54,8 +55,8 @@ async function applicationDocs(db: Queryable, appId: string) {
 async function appDetails<T extends ApplicationSummary>(db: Queryable, id: string, applicantId?: string) {
   const scope = applicantId ? ' AND a.applicant_id = $2' : '';
   const values = applicantId ? [id, applicantId] : [id];
-  const result = await db.query<T & { profile: ApplicantProfile }>(
-    'SELECT ' + (applicantId ? appFields : appAdminFields) + ', a.profile_snapshot AS profile ' +
+  const result = await db.query<T & { profile: ApplicantProfile; requirements: ApplicationRequirements }>(
+    'SELECT ' + (applicantId ? appFields : appAdminFields) + ', a.profile_snapshot AS profile, a.requirements_snapshot AS requirements ' +
     'FROM applicant_applications a WHERE a.id = $1' + scope, values,
   );
   if (!result.rows[0]) throw notFound('Application');
@@ -74,34 +75,39 @@ export function applyForJob(applicantId: string, input: ApplicationInput) {
     if (existing.rows.length) throw duplicate();
 
     // A close or edit must finish before we decide visibility, or wait until submission commits.
-    const job = await client.query<{ id: string; title: string }>(
-      `SELECT id, title FROM job_postings WHERE id = $1 AND status = 'open'
+    const job = await client.query<{ id: string; title: string; application_requirements: unknown }>(
+      `SELECT id, title, application_requirements FROM job_postings WHERE id = $1 AND status = 'open'
        AND (deadline IS NULL OR deadline >= (clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date) FOR SHARE`,
       [input.jobId],
     );
     if (!job.rows[0]) throw new RecruitmentError(409, 'JOB_NOT_OPEN', 'This job is no longer accepting applications.');
 
+    const requirements = applicationRequirementsSchema.parse(job.rows[0].application_requirements);
     const profile = await profileFor(client, applicantId);
-    if (!profile.fullName.trim() || !profile.email || !isApplicantPhone(profile.phone)) {
+    if (!profile.fullName.trim() || !profile.email || !isApplicantPhone(profile.phone) || requirements.profileFields.some(field=>!requiredValuePresent(profile[field]))) {
       throw new RecruitmentError(400, 'PROFILE_INCOMPLETE', 'Complete the required profile fields before applying.');
     }
 
     const ids = [input.resumeId, ...input.certificateIds];
-    const attached = await client.query<{ id: string; kind: string }>(
-      'SELECT id, kind FROM applicant_documents WHERE applicant_id = $1 AND id = ANY($2::uuid[])', [applicantId, ids],
+    const attached = await client.query<{ id: string; kind: DocumentKind }>(
+      'SELECT id, COALESCE(document_category,kind) AS kind FROM applicant_documents WHERE applicant_id = $1 AND id = ANY($2::uuid[])', [applicantId, ids],
     );
     const kindById = new Map(attached.rows.map(row => [row.id, row.kind]));
     if (kindById.get(input.resumeId) !== 'RESUME' ||
-        input.certificateIds.some(id => kindById.get(id) !== 'CERTIFICATE')) {
+        input.certificateIds.some(id => !kindById.has(id) || kindById.get(id) === 'RESUME')) {
       throw new RecruitmentError(400, 'INVALID_APPLICATION_DOCUMENTS', 'Select a résumé and any optional certificates from your own documents.');
     }
 
+    const selectedKinds = new Set(input.certificateIds.map(id=>kindById.get(id)));
+    if (requirements.documentKinds.some(kind=>kind==='CERTIFICATE' ? ![...selectedKinds].some(value=>value==='CERTIFICATE'||value?.endsWith('_CERTIFICATE')) : !selectedKinds.has(kind))) {
+      throw new RecruitmentError(400, 'REQUIRED_DOCUMENTS_MISSING', 'Attach every document required for this role.');
+    }
     const id = randomUUID();
     const reference = 'GTS-' + new Date().getUTCFullYear() + '-' + id.replace(/-/g, '').toUpperCase();
     const result = await client.query(
-      `INSERT INTO applicant_applications (id, reference, applicant_id, job_id, job_title, profile_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb) ON CONFLICT (applicant_id, job_id) DO NOTHING RETURNING id`,
-      [id, reference, applicantId, job.rows[0].id, job.rows[0].title, JSON.stringify(profile)],
+      `INSERT INTO applicant_applications (id, reference, applicant_id, job_id, job_title, profile_snapshot, requirements_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb) ON CONFLICT (applicant_id, job_id) DO NOTHING RETURNING id`,
+      [id, reference, applicantId, job.rows[0].id, job.rows[0].title, JSON.stringify(profile), JSON.stringify(requirements)],
     );
     if (!result.rows.length) throw duplicate();
     await client.query(

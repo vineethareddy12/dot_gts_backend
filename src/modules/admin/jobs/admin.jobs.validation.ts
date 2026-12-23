@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { applicationRequirementsSchema } from '../../recruitment/recruitment.requirements';
 
 const itemList = z.array(z.string().trim().min(1).max(600)).max(30).default([]);
 const validDate = (value: string) => {
@@ -22,6 +23,7 @@ export const jobFields = z.object({
   responsibilities: itemList,
   qualifications: itemList,
   technicalSkills: itemList,
+  applicationRequirements: applicationRequirementsSchema.optional(),
 }).strict();
 
 export const jobFilters = z.object({

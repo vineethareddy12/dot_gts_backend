@@ -1,3 +1,4 @@
+import type { DocumentKind } from './recruitment.requirements';
 import { randomUUID } from 'node:crypto';
 import { isApplicantPhone } from '../applicant/auth/applicant.phone';
 import { getDatabasePool } from '../../database/connection';
@@ -10,6 +11,8 @@ import {
 export interface ApplicantProfile {
   fullName: string; email: string; phone: string | null; education: string | null;
   location: string | null; skills: string[]; experienceYears: number | null;
+  college: string | null; graduationYear: number | null; employer: string | null;
+  linkedinUrl: string | null; githubUrl: string | null; portfolioUrl: string | null;
 }
 
 // All new and updated applicant profiles require a phone. Legacy accounts may sign in to supply one.
@@ -18,7 +21,9 @@ export const phoneRequired = () => true;
 export async function profileFor(db: Queryable, id: string): Promise<ApplicantProfile> {
   const result = await db.query<ApplicantProfile>(
     `SELECT a.full_name AS "fullName", a.email, p.phone, p.education, p.location,
-       COALESCE(p.skills, '[]'::jsonb) AS skills, p.experience_years::float AS "experienceYears"
+       COALESCE(p.skills, '[]'::jsonb) AS skills, p.experience_years::float AS "experienceYears",
+       p.college, p.graduation_year AS "graduationYear", p.employer, p.linkedin_url AS "linkedinUrl",
+       p.github_url AS "githubUrl", p.portfolio_url AS "portfolioUrl"
      FROM applicant_accounts a LEFT JOIN applicant_profiles p ON p.applicant_id = a.id
      WHERE a.id = $1 AND a.status = 'ACTIVE'`, [id],
   );
@@ -38,16 +43,24 @@ export function updateProfile(id: string, patch: ProfilePatch) {
       await client.query('UPDATE applicant_accounts SET full_name = $2, updated_at = now() WHERE id = $1', [id, patch.fullName]);
     }
     await client.query(
-      `INSERT INTO applicant_profiles (applicant_id, phone, education, skills, experience_years, location)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+      `INSERT INTO applicant_profiles (applicant_id, phone, education, skills, experience_years, location, college, graduation_year, employer, linkedin_url, github_url, portfolio_url)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (applicant_id) DO UPDATE SET phone = EXCLUDED.phone, education = EXCLUDED.education,
-          skills = EXCLUDED.skills, experience_years = EXCLUDED.experience_years, location = EXCLUDED.location, updated_at = now()`,
+          skills = EXCLUDED.skills, experience_years = EXCLUDED.experience_years, location = EXCLUDED.location,
+          college = EXCLUDED.college, graduation_year = EXCLUDED.graduation_year, employer = EXCLUDED.employer,
+          linkedin_url = EXCLUDED.linkedin_url, github_url = EXCLUDED.github_url, portfolio_url = EXCLUDED.portfolio_url, updated_at = now()`,
       [
         id, phone,
         patch.education !== undefined ? patch.education : existing.education,
         JSON.stringify(patch.skills ?? existing.skills),
         patch.experienceYears !== undefined ? patch.experienceYears : existing.experienceYears,
         patch.location !== undefined ? patch.location : existing.location,
+        patch.college !== undefined ? patch.college : existing.college,
+        patch.graduationYear !== undefined ? patch.graduationYear : existing.graduationYear,
+        patch.employer !== undefined ? patch.employer : existing.employer,
+        patch.linkedinUrl !== undefined ? patch.linkedinUrl : existing.linkedinUrl,
+        patch.githubUrl !== undefined ? patch.githubUrl : existing.githubUrl,
+        patch.portfolioUrl !== undefined ? patch.portfolioUrl : existing.portfolioUrl,
       ],
     );
     return profileFor(client, id);
@@ -55,11 +68,11 @@ export function updateProfile(id: string, patch: ProfilePatch) {
 }
 
 export interface DocumentSummary {
-  id: string; kind: 'RESUME' | 'CERTIFICATE'; fileName: string; mimeType: string;
+  id: string; kind: DocumentKind; fileName: string; mimeType: string;
   sizeBytes: number; createdAt: string; attached: boolean;
 }
 export interface PrivateFile { fileName: string; mimeType: string; sizeBytes: number; content: Buffer }
-export const docFields = 'd.id, d.kind, d.file_name AS "fileName", d.mime_type AS "mimeType", ' +
+export const docFields = 'd.id, COALESCE(d.document_category,d.kind) AS kind, d.file_name AS "fileName", d.mime_type AS "mimeType", ' +
   'd.size_bytes AS "sizeBytes", d.created_at AS "createdAt"';
 const attachmentExists = 'EXISTS (SELECT 1 FROM applicant_application_documents ad WHERE ad.document_id = d.id)';
 
@@ -83,9 +96,9 @@ export function uploadDocument(id: string, input: DocumentInput) {
       throw new RecruitmentError(409, 'DOCUMENT_QUOTA', 'Document storage is full. Remove an unused document before uploading.');
     }
     const result = await client.query<DocumentSummary>(
-      `INSERT INTO applicant_documents AS d (id, applicant_id, kind, file_name, mime_type, size_bytes, content)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${docFields}, false AS attached`,
-      [randomUUID(), id, input.kind, input.fileName, doc.mimeType, doc.content.length, doc.content],
+      `INSERT INTO applicant_documents AS d (id, applicant_id, kind, file_name, mime_type, size_bytes, content, document_category)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${docFields}, false AS attached`,
+      [randomUUID(), id, input.kind === 'RESUME' ? 'RESUME' : 'CERTIFICATE', input.fileName, doc.mimeType, doc.content.length, doc.content, input.kind === 'RESUME' || input.kind === 'CERTIFICATE' ? null : input.kind],
     );
     return result.rows[0];
   });

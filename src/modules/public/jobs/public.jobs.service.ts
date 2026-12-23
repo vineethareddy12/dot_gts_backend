@@ -19,7 +19,7 @@ const visible = "status = 'open' AND (deadline IS NULL OR deadline >= (now() AT 
 const fields = `id, slug, title, department, employment_type AS "employmentType",
   location, work_mode AS "workMode", experience, openings, salary_range AS "salaryRange",
   deadline::text AS deadline, is_featured AS "isFeatured", summary,
-  responsibilities, qualifications, technical_skills AS "technicalSkills"`;
+  responsibilities, qualifications, technical_skills AS "technicalSkills", application_requirements AS "applicationRequirements"`;
 
 export async function listPublicJobs(filters: PublicJobFilters = {}) {
   const page = filters.page ?? 1;
