@@ -21,6 +21,7 @@ const registerSchema = credentialsSchema.extend({
   phone: applicantPhoneSchema,
 }).strict();
 const forgotSchema = z.object({ email: emailSchema }).strict();
+const changePasswordSchema = z.object({ currentPassword: passwordSchema, newPassword: passwordSchema }).strict();
 const resetSchema = z.object({ token: tokenSchema, password: passwordSchema }).strict();
 
 const forgotReply = {
@@ -156,6 +157,22 @@ export function createApplicantAuthRouter({
     const token = sessionCookie(req);
     if (token) await service.logout(token);
     res.clearCookie(COOKIE, cookie);
+    res.json({ success: true });
+  }));
+
+  router.post('/change-password', route(async (req, res) => {
+    if (!networkAllowed(req, 'change-password')) { tooMany(res); return; }
+    const token = sessionCookie(req);
+    const account = token ? await service.me(token) : null;
+    if (!token || !account) { res.status(401).json({ success: false, message: 'Sign in as an applicant to continue.' }); return; }
+    const input = changePasswordSchema.safeParse(req.body);
+    if (!input.success) { invalid(res); return; }
+    if (!accountAllowed('change-password', account.id, 6)) { tooMany(res); return; }
+    const result = await service.changePassword({ token, ...input.data });
+    if (result.status === 'incorrect') { res.status(400).json({ success: false, code: 'INCORRECT_CURRENT_PASSWORD', message: 'Current password is incorrect.' }); return; }
+    if (result.status === 'reuse') { res.status(400).json({ success: false, code: 'PASSWORD_REUSED', message: 'Choose a different new password.' }); return; }
+    if (result.status !== 'changed') { res.status(401).json({ success: false, message: 'Sign in as an applicant to continue.' }); return; }
+    res.cookie(COOKIE, result.token, { ...cookie, maxAge: APPLICANT_SESSION_MS });
     res.json({ success: true });
   }));
 

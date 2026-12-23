@@ -110,6 +110,44 @@ export function createApplicantAuthService({
       );
     },
 
+    async changePassword({ token, currentPassword, newPassword }: { token: string; currentPassword: string; newPassword: string }) {
+      const pool = getPool();
+      const digest = hashToken(token);
+      const current = (await pool.query<AccountRow>(
+        `SELECT a.id, a.full_name, a.email, a.password_hash, a.status
+         FROM applicant_accounts a JOIN applicant_sessions s ON a.id = s.applicant_id
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND a.status = 'ACTIVE'`,
+        [digest],
+      )).rows[0];
+      if (!current) return { status: 'unauthenticated' } as const;
+      if (!(await bcrypt.compare(currentPassword, current.password_hash))) return { status: 'incorrect' } as const;
+      if (await bcrypt.compare(newPassword, current.password_hash)) return { status: 'reuse' } as const;
+      const replacementHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+      const replacementToken = makeToken();
+      return inTransaction(pool, async (connection) => {
+        // Serialize with login/reset and re-check the original password and session before changing it.
+        const account = (await connection.query<AccountRow>(
+          `SELECT id, full_name, email, password_hash, status FROM applicant_accounts WHERE id = $1 FOR UPDATE`,
+          [current.id],
+        )).rows[0];
+        if (!account || account.status !== 'ACTIVE' || account.password_hash !== current.password_hash) {
+          return { status: 'unauthenticated' } as const;
+        }
+        const session = (await connection.query(
+          `SELECT id FROM applicant_sessions WHERE applicant_id = $1 AND token_hash = $2
+           AND revoked_at IS NULL AND expires_at > now() FOR UPDATE`,
+          [account.id, digest],
+        )).rows[0];
+        if (!session) return { status: 'unauthenticated' } as const;
+        await connection.query('UPDATE applicant_accounts SET password_hash = $1, updated_at = now() WHERE id = $2', [replacementHash, account.id]);
+        await connection.query('UPDATE applicant_password_resets SET used_at = now() WHERE applicant_id = $1 AND used_at IS NULL', [account.id]);
+        await connection.query('UPDATE applicant_sessions SET revoked_at = now() WHERE applicant_id = $1 AND revoked_at IS NULL', [account.id]);
+        await connection.query('INSERT INTO applicant_sessions (id, applicant_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)',
+          [randomUUID(), account.id, hashToken(replacementToken), new Date(Date.now() + APPLICANT_SESSION_MS)]);
+        return { status: 'changed', token: replacementToken } as const;
+      });
+    },
+
     async forgotPassword(email: string) {
       if (!deliverReset) return; // Never make or print an unusable recovery link.
       const pool = getPool();

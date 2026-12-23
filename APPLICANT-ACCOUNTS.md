@@ -1,6 +1,6 @@
 # Applicant Accounts
 
-The six endpoints are mounted at `/api/v1/applicant/auth`: POST `register`, `login`, `logout`, `forgot-password`, `reset-password`, and GET `me`. Registration takes `fullName, email, password`, login `email, password`, forgot `email`, and reset `token, password`. Registration does not sign in. Login and `me` only return `id, fullName, email` under `data` with `success: true`.
+The seven endpoints are mounted at `/api/v1/applicant/auth`: POST `register`, `login`, `logout`, `forgot-password`, `reset-password`, `change-password`, and GET `me`. Registration takes `fullName, email, password, phone`, login `email, password`, forgot `email`, and reset `token, password`. Registration creates the account and phone in its profile atomically; it does not sign in. Authenticated change-password takes `currentPassword, newPassword` and requires the active applicant session, verifies current credentials, rejects reuse, rotates that session cookie, and revokes other sessions and outstanding reset links. Existing reset behavior remains unchanged. Login and `me` only return `id, fullName, email` under `data` with `success: true`.
 
 Existing database initialization creates three additive, idempotent PostgreSQL tables: `applicant_accounts`, `applicant_sessions`, and `applicant_password_resets`. Nothing is seeded. `npm run db:init` also runs the initializer. Use only the intended database connection. Existing Admin authentication, employee onboarding and job routes are unchanged.
 
