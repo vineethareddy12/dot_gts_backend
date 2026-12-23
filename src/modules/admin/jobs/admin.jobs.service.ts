@@ -1,3 +1,4 @@
+import { publicRequirementsSql } from '../../recruitment/recruitment.requirements';
 import { randomUUID } from 'node:crypto';
 import { getDatabasePool } from '../../../database/connection';
 import { pageMetadata, type PageRequest } from '../../../shared/pagination';
@@ -8,7 +9,7 @@ const today = "(now() AT TIME ZONE 'Asia/Kolkata')::date";
 const cols = `id, slug, title, department, employment_type AS "employmentType",
  location, work_mode AS "workMode", experience, openings, salary_range AS "salaryRange",
  deadline::text AS deadline, status, is_featured AS "isFeatured", summary,
- responsibilities, qualifications, technical_skills AS "technicalSkills", application_requirements AS "applicationRequirements",
+ responsibilities, qualifications, technical_skills AS "technicalSkills", ${publicRequirementsSql} AS "applicationRequirements",
  created_at AS "createdAt", updated_at AS "updatedAt",
  (status = 'open' AND deadline < ${today}) IS TRUE AS "isExpired"`;
 

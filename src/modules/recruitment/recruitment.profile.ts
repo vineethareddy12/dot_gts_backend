@@ -1,4 +1,4 @@
-import type { DocumentKind } from './recruitment.requirements';
+import { mandatoryProfileFields, requiredValuePresent, type DocumentKind } from './recruitment.requirements';
 import { randomUUID } from 'node:crypto';
 import { isApplicantPhone } from '../applicant/auth/applicant.phone';
 import { getDatabasePool } from '../../database/connection';
@@ -39,6 +39,13 @@ export function updateProfile(id: string, patch: ProfilePatch) {
     const existing = await profileFor(client, id);
     const phone = patch.phone !== undefined ? patch.phone : existing.phone;
     if (!isApplicantPhone(phone)) throw new RecruitmentError(400, 'PHONE_REQUIRED', 'Enter a valid phone number before saving your profile.');
+    const merged = {...existing};
+    for (const key of mandatoryProfileFields) {
+      if (patch[key] !== undefined) Object.assign(merged,{[key]:patch[key]});
+    }
+    if (mandatoryProfileFields.some(key=>!requiredValuePresent(merged[key]))) {
+      throw new RecruitmentError(400, 'PROFILE_INCOMPLETE', 'Complete all required profile fields before saving. GitHub and portfolio are optional.');
+    }
     if (patch.fullName !== undefined && patch.fullName !== existing.fullName) {
       await client.query('UPDATE applicant_accounts SET full_name = $2, updated_at = now() WHERE id = $1', [id, patch.fullName]);
     }
