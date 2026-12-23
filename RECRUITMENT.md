@@ -8,7 +8,7 @@ This phase adds authenticated applicant profiles and private document storage, s
 - The existing startup migration and `npm run db:init` now run the additive, idempotent `initRecruitmentTables()` using the same pool. Nothing is seeded. Six tables: `applicant_profiles`, `applicant_documents`, `applicant_applications`, `applicant_application_documents`, `applicant_application_history`, and `applicant_application_notes`.
 - A successful population of these new tables is not needed to preserve any existing data. No runtime dependency was added. This patch does not enable outgoing mail.
 - Set the existing `FRONTEND_URL` to the trusted applicant site origin. Browser applicant calls use the host-only, HTTP-only Applicant Accounts cookie through the same-origin frontend API proxy. Applicant mutations require this exact Origin; JSON applies to POST and PATCH. Admin uses the existing Bearer authentication and persisted active roles.
-- `APPLICANT_PROFILE_REQUIRE_PHONE=true` makes a phone number mandatory only when submitting an application; when unset, it is optional. Keep optional policies optional, and do not require education, skills, or work experience for this phase unless per-job requirements are added deliberately later.
+- Phone number is required for new applicant registration, profile updates and job applications. It is stored once in applicant_profiles. Existing accounts with missing phone may sign in and add one before applying; earlier application snapshots remain unchanged. Education, skills and experience are optional.
 
 ## Storage and data lifecycle
 

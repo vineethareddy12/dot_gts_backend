@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isApplicantPhone } from '../applicant/auth/applicant.phone';
 import { getDatabasePool } from '../../database/connection';
 import type { PageRequest } from '../../shared/pagination';
 import { applicantRequired, collectPage, lockApplicant, notFound, RecruitmentError, transaction, type Queryable } from './recruitment.shared';
@@ -11,7 +12,8 @@ export interface ApplicantProfile {
   location: string | null; skills: string[]; experienceYears: number | null;
 }
 
-export const phoneRequired = () => process.env.APPLICANT_PROFILE_REQUIRE_PHONE === 'true';
+// All new and updated applicant profiles require a phone. Legacy accounts may sign in to supply one.
+export const phoneRequired = () => true;
 
 export async function profileFor(db: Queryable, id: string): Promise<ApplicantProfile> {
   const result = await db.query<ApplicantProfile>(
@@ -30,6 +32,8 @@ export function updateProfile(id: string, patch: ProfilePatch) {
   return transaction(async (client) => {
     await lockApplicant(client, id);
     const existing = await profileFor(client, id);
+    const phone = patch.phone !== undefined ? patch.phone : existing.phone;
+    if (!isApplicantPhone(phone)) throw new RecruitmentError(400, 'PHONE_REQUIRED', 'Enter a valid phone number before saving your profile.');
     if (patch.fullName !== undefined && patch.fullName !== existing.fullName) {
       await client.query('UPDATE applicant_accounts SET full_name = $2, updated_at = now() WHERE id = $1', [id, patch.fullName]);
     }
@@ -39,7 +43,7 @@ export function updateProfile(id: string, patch: ProfilePatch) {
        ON CONFLICT (applicant_id) DO UPDATE SET phone = EXCLUDED.phone, education = EXCLUDED.education,
           skills = EXCLUDED.skills, experience_years = EXCLUDED.experience_years, location = EXCLUDED.location, updated_at = now()`,
       [
-        id, patch.phone !== undefined ? patch.phone : existing.phone,
+        id, phone,
         patch.education !== undefined ? patch.education : existing.education,
         JSON.stringify(patch.skills ?? existing.skills),
         patch.experienceYears !== undefined ? patch.experienceYears : existing.experienceYears,

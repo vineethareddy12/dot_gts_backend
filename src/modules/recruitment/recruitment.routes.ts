@@ -101,7 +101,7 @@ applicantRecruitmentRoutes.get('/profile', applicantHandler(async (_req, res, id
   res.json({ success: true, data: await getProfile(identity.id), phoneRequired: phoneRequired() });
 }));
 applicantRecruitmentRoutes.patch('/profile', applicantHandler(async (req, res, identity) => {
-  const input = body(req.body, profilePatch, 'Review your profile fields. Experience may be zero and phone is optional unless required by the site.');
+  const input = body(req.body, profilePatch, 'Review your profile fields. A valid phone number is required; experience may be zero.');
   res.json({ success: true, data: await updateProfile(identity.id, input), phoneRequired: phoneRequired() });
 }));
 

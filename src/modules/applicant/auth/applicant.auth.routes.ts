@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { env } from '../../../config/env';
 import { getDatabasePool } from '../../../database/connection';
 import { APPLICANT_SESSION_MS, ApplicantConflict, createApplicantAuthService } from './applicant.auth.service';
+import { applicantPhoneSchema } from './applicant.phone';
 import { createApplicantResetMail } from './applicant.auth.mail';
 
 const COOKIE = 'applicant_session';
@@ -17,6 +18,7 @@ const passwordSchema = z.string().max(72).refine(
 const credentialsSchema = z.object({ email: emailSchema, password: passwordSchema }).strict();
 const registerSchema = credentialsSchema.extend({
   fullName: z.string().trim().min(2).max(100).refine((name) => !/[\x00-\x1F\x7F]/.test(name)),
+  phone: applicantPhoneSchema,
 }).strict();
 const forgotSchema = z.object({ email: emailSchema }).strict();
 const resetSchema = z.object({ token: tokenSchema, password: passwordSchema }).strict();

@@ -1,7 +1,8 @@
+import { isApplicantPhone } from '../applicant/auth/applicant.phone';
 import { randomUUID } from 'node:crypto';
 import { getDatabasePool } from '../../database/connection';
 import { readPagination, type PageRequest } from '../../shared/pagination';
-import { docFields, phoneRequired, profileFor, type ApplicantProfile, type DocumentSummary, type PrivateFile } from './recruitment.profile';
+import { docFields, profileFor, type ApplicantProfile, type DocumentSummary, type PrivateFile } from './recruitment.profile';
 import { collectPage, lockApplicant, notFound, RecruitmentError, transaction, type Queryable } from './recruitment.shared';
 import { nextStatus, type ApplicationInput, type ApplicationStatus } from './recruitment.validation';
 
@@ -81,7 +82,7 @@ export function applyForJob(applicantId: string, input: ApplicationInput) {
     if (!job.rows[0]) throw new RecruitmentError(409, 'JOB_NOT_OPEN', 'This job is no longer accepting applications.');
 
     const profile = await profileFor(client, applicantId);
-    if (!profile.fullName.trim() || !profile.email || (phoneRequired() && !profile.phone)) {
+    if (!profile.fullName.trim() || !profile.email || !isApplicantPhone(profile.phone)) {
       throw new RecruitmentError(400, 'PROFILE_INCOMPLETE', 'Complete the required profile fields before applying.');
     }
 

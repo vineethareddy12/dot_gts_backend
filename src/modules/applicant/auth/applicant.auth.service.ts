@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { applicantPhoneSchema } from './applicant.phone';
 import type { Pool, PoolClient } from 'pg';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
@@ -53,15 +54,19 @@ export function createApplicantAuthService({
   deliverReset?: Delivery;
 }) {
   return {
-    async register({ fullName, email, password }: { fullName: string; email: string; password: string }) {
+    async register({ fullName, email, password, phone }: { fullName: string; email: string; password: string; phone: string }) {
+      const validatedPhone = applicantPhoneSchema.parse(phone);
       const hashed = await bcrypt.hash(password, BCRYPT_COST);
-      const result = await getPool().query<Pick<AccountRow, 'id' | 'full_name' | 'email'>>(
-        `INSERT INTO applicant_accounts (id, full_name, email, password_hash)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id, full_name, email`,
-        [randomUUID(), fullName, email, hashed],
-      );
-      if (!result.rows[0]) throw new ApplicantConflict();
-      return identity(result.rows[0]);
+      return inTransaction(getPool(), async (connection) => {
+        const result = await connection.query<Pick<AccountRow, 'id' | 'full_name' | 'email'>>(
+          `INSERT INTO applicant_accounts (id, full_name, email, password_hash)
+           VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id, full_name, email`,
+          [randomUUID(), fullName, email, hashed],
+        );
+        if (!result.rows[0]) throw new ApplicantConflict();
+        await connection.query('INSERT INTO applicant_profiles (applicant_id, phone) VALUES ($1, $2)', [result.rows[0].id, validatedPhone]);
+        return identity(result.rows[0]);
+      });
     },
 
     async login({ email, password }: { email: string; password: string }) {

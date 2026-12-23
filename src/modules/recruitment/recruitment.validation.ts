@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { applicantPhoneSchema } from '../applicant/auth/applicant.phone';
 
 export const MAX_FILE_BYTES = 3 * 1024 * 1024;
 export const MAX_DOCUMENTS = 20;
@@ -20,9 +21,7 @@ const para = (max: number) => z.string().trim().max(max).refine(value => !/[\x00
 const optionalText = (schema: z.ZodType<string>) => schema.nullable().optional().transform(value => value === '' ? null : value);
 export const profilePatch = z.object({
   fullName: z.string().trim().min(2).max(100).refine(value => !/[\x00-\x1f\x7f]/.test(value)).optional(),
-  phone: optionalText(line(24).refine(value => value === '' || (
-    /^\+?[\d .()-]+$/.test(value) && /^\d{7,15}$/.test(value.replace(/\D/g, ''))
-  ))),
+  phone: applicantPhoneSchema.optional(),
   education: optionalText(para(500)),
   skills: z.array(z.string().trim().min(1).max(60).refine(value => !/[\x00-\x1f\x7f]/.test(value))).max(30).optional()
     .transform(value => value && Array.from(new Map(value.map(skill => [skill.toLowerCase(), skill])).values())),
