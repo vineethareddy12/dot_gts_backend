@@ -58,6 +58,24 @@ ALTER TABLE applicant_applications ADD COLUMN IF NOT EXISTS requirements_snapsho
 CREATE INDEX IF NOT EXISTS applicant_applications_owner_submit_idx ON applicant_applications (applicant_id, submitted_at DESC, id);
 CREATE INDEX IF NOT EXISTS applicant_applications_status_submit_idx ON applicant_applications (status, submitted_at DESC, id);
 CREATE INDEX IF NOT EXISTS applicant_applications_job_submit_idx ON applicant_applications (job_id, submitted_at DESC, id);
+CREATE TABLE IF NOT EXISTS job_recruitment_pipeline_versions (
+  job_id varchar(64) NOT NULL REFERENCES job_postings(id) ON DELETE RESTRICT,
+  version integer NOT NULL CHECK (version > 0),
+  rounds jsonb NOT NULL CHECK (jsonb_typeof(rounds) = 'array' AND jsonb_array_length(rounds) BETWEEN 1 AND 12),
+  created_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(job_id,version)
+);
+CREATE TABLE IF NOT EXISTS applicant_recruitment_processes (
+  application_id uuid PRIMARY KEY REFERENCES applicant_applications(id) ON DELETE RESTRICT,
+  job_id varchar(64) NOT NULL,
+  pipeline_version integer NOT NULL,
+  started_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (job_id,pipeline_version) REFERENCES job_recruitment_pipeline_versions(job_id,version) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS applicant_recruitment_processes_job_idx ON applicant_recruitment_processes(job_id);
+
 
 CREATE TABLE IF NOT EXISTS applicant_application_documents (
   application_id uuid NOT NULL,

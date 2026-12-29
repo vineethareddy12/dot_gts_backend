@@ -1,3 +1,4 @@
+import { jobPipeline, pipelineInput, saveJobPipeline, startApplicationPipeline } from './recruitment.pipeline';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env';
@@ -146,6 +147,19 @@ adminRecruitmentRoutes.get('/', adminHandler(async (req, res) => {
   }, z.object({ jobId: jobIdentifier.optional(), status: z.enum(applicationStatuses).optional(), search: z.string().optional() }),
   'Invalid application filters.');
   res.json({ success: true, ...await listAdminApplications(filters, page(req)) });
+}));
+adminRecruitmentRoutes.get('/jobs/:jobId/pipeline',adminHandler(async(req,res)=>{
+  const jobId=body(req.params.jobId,jobIdentifier,'Invalid job.');
+  res.json({success:true,data:await jobPipeline(jobId)});
+}));
+adminRecruitmentRoutes.put('/jobs/:jobId/pipeline',adminHandler(async(req,res,actor)=>{
+  const jobId=body(req.params.jobId,jobIdentifier,'Invalid job.');
+  const input=body(req.body,pipelineInput,'Enter 1 to 12 distinct round names.');
+  res.json({success:true,data:await saveJobPipeline(jobId,input,actor)});
+}));
+adminRecruitmentRoutes.post('/:id/pipeline/start',adminHandler(async(req,res,actor)=>{
+  await startApplicationPipeline(id(req,'id','Application'),actor);
+  res.json({success:true,data:await getAdminApplication(id(req,'id','Application'))});
 }));
 adminRecruitmentRoutes.get('/:id', adminHandler(async (req, res) => {
   res.json({ success: true, data: await getAdminApplication(id(req, 'id', 'Application')) });

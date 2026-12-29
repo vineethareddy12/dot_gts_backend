@@ -40,3 +40,13 @@ List responses use `{success,data,pagination:{page,pageSize,total,totalPages}}`,
 ## Isolated checks
 
 `npm run typecheck` and `PGLITE_MODULE=/path/to/@electric-sql/pglite node --import tsx tests/recruitment.integration.cjs` in the backend checkout. Use Node 22 or newer. This suite connects only to the local Express server and an in-memory PostgreSQL instance. It does not make live changes or send emails.
+
+## Job-specific recruitment pipeline (phase 1)
+Admins configure 1–12 ordered, uniquely named interview rounds from an existing job preview. Each save creates an immutable version only if changed. Existing job/applicant records are untouched. Shortlisting an application uses the latest configured version; already-shortlisted applications without a version may explicitly start the interview process. Configuration edits never change assigned candidates. Jobs with no configured pipeline preserve the existing shortlist behavior; shortlisted applicants see "recruitment team will confirm your interview process." Existing application review and document snapshots remain immutable. The Admin job setup shows actual per-job status counts. The candidate detail contains the same assigned timeline for authorized Admin and owning applicant, with the first round awaiting scheduling and other rounds upcoming. No result transitions, appointments, emails, offer releases or employee creation in phase 1.
+
+New Admin endpoints (all under /api/v1/admin/applications):
+- GET and PUT /jobs/:jobId/pipeline (PUT {expectedVersion,rounds:[{name}]}; conflicting edits return 409)
+- POST /:id/pipeline/start (only shortlisted candidates, idempotent; configuration required)
+- Existing application detail includes pipeline where assigned; Admin list includes the first interview stage. Future appointment and round-result state will be separate from the review state.
+
+The additive schema initializes job_recruitment_pipeline_versions and applicant_recruitment_processes; no default interview rounds are seeded.

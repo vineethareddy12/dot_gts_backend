@@ -1,3 +1,4 @@
+import { assignPipeline, getApplicationPipeline } from './recruitment.pipeline';
 import { applicationRequirementsSchema, requiredValuePresent, type ApplicationRequirements, type DocumentKind } from './recruitment.requirements';
 import { isApplicantPhone } from '../applicant/auth/applicant.phone';
 import { randomUUID } from 'node:crypto';
@@ -11,12 +12,12 @@ export interface ApplicationSummary {
   id: string; reference: string; status: ApplicationStatus; jobId: string; jobTitle: string;
   submittedAt: string; updatedAt: string;
 }
-export interface AdminApplicationSummary extends ApplicationSummary { fullName: string; email: string }
+export interface AdminApplicationSummary extends ApplicationSummary { fullName: string; email: string; interviewStage?: string | null }
 type Staff = { id: string; email: string; fullName: string; role: string };
 type Filters = { jobId?: string; search?: string; status?: ApplicationStatus };
 const appFields = 'a.id, a.reference, a.status, a.job_id AS "jobId", a.job_title AS "jobTitle", ' +
   'a.submitted_at AS "submittedAt", a.updated_at AS "updatedAt"';
-const appAdminFields = appFields + ', a.profile_snapshot->>\'fullName\' AS "fullName", a.profile_snapshot->>\'email\' AS email';
+const appAdminFields = appFields + ', (SELECT v.rounds->0->>\'name\' FROM applicant_recruitment_processes p JOIN job_recruitment_pipeline_versions v ON v.job_id=p.job_id AND v.version=p.pipeline_version WHERE p.application_id=a.id) AS "interviewStage", a.profile_snapshot->>\'fullName\' AS "fullName", a.profile_snapshot->>\'email\' AS email';
 const newest = readPagination(1, 10);
 
 export function listOwnApplications(id: string, page: PageRequest) {
@@ -60,7 +61,7 @@ async function appDetails<T extends ApplicationSummary>(db: Queryable, id: strin
     'FROM applicant_applications a WHERE a.id = $1' + scope, values,
   );
   if (!result.rows[0]) throw notFound('Application');
-  return { ...result.rows[0], documents: await applicationDocs(db, id) };
+  return { ...result.rows[0], documents: await applicationDocs(db, id), pipeline: await getApplicationPipeline(db,id) };
 }
 
 export const getOwnApplication = (id: string, applicantId: string) =>
@@ -176,8 +177,8 @@ async function lockReviewer(db: Queryable, actor: Staff) {
 export function updateStatus(id: string, status: ApplicationStatus, actor: Staff) {
   return transaction(async (client) => {
     await lockReviewer(client, actor);
-    const row = (await client.query<{status: ApplicationStatus}>(
-      'SELECT status FROM applicant_applications WHERE id = $1 FOR UPDATE', [id],
+    const row = (await client.query<{status: ApplicationStatus;job_id:string}>(
+      'SELECT status,job_id FROM applicant_applications WHERE id = $1 FOR UPDATE', [id],
     )).rows[0];
     if (!row) throw notFound('Application');
     if (row.status === status) return adminDetails(client, id);
@@ -189,6 +190,7 @@ export function updateStatus(id: string, status: ApplicationStatus, actor: Staff
       `INSERT INTO applicant_application_history (id, application_id, from_status, to_status, actor_id, actor_name)
        VALUES ($1, $2, $3, $4, $5, $6)`, [randomUUID(), id, row.status, status, actor.id, actor.fullName],
     );
+    if(status==='SHORTLISTED')await assignPipeline(client,id,row.job_id,actor.id,false);
     return adminDetails(client, id);
   });
 }

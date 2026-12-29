@@ -147,6 +147,16 @@ async function run() {
     await call('/applicant/profile', 401, { admin: true });
 
     const open = await newJob('test-open', 'open');
+    const pipelinePath='/admin/applications/jobs/'+open+'/pipeline';
+    await call(pipelinePath,401);
+    const setup=(expectedVersion,rounds,expected=200)=>call(pipelinePath,expected,{admin:true,method:'PUT',body:{expectedVersion,rounds}});
+    assert.equal((await call(pipelinePath,200,{admin:true})).value.data.version,0);
+    await setup(0,[],400);
+    await setup(0,[{name:'Tech'},{name:'tech'}],400);
+    const firstPipeline=(await setup(0,[{name:'Technical round'},{name:'HR interview'}])).value.data;
+    assert.equal(firstPipeline.version,1);
+    await setup(0,[{name:'Stale edit'}],409);
+    assert.equal((await setup(1,firstPipeline.rounds)).value.data.version,1);
     const closed = await newJob('test-closed', 'closed');
     const expired = await newJob('test-expired', 'open', true);
     const draft = await newJob('test-draft', 'draft');
@@ -201,7 +211,16 @@ async function run() {
     await change('SHORTLISTED', 409);
     await change('UNDER_REVIEW', 200);
     await change('UNDER_REVIEW', 200);
-    await change('SHORTLISTED', 200);
+    const shortlisted=await change('SHORTLISTED', 200);
+    assert.equal(shortlisted.value.data.pipeline.version,1);
+    assert.deepEqual(shortlisted.value.data.pipeline.rounds.map(r=>[r.name,r.status]),[['Technical round','READY_TO_SCHEDULE'],['HR interview','UPCOMING']]);
+    const newVersion=(await setup(1,[{name:'Single final interview'}])).value.data;
+    assert.equal(newVersion.version,2);
+    const unchanged=(await call(adminPath,200,{admin:true})).value.data.pipeline;
+    assert.equal(unchanged.version,1); assert.equal(unchanged.rounds.length,2);
+    const repeated=await call(adminPath+'/pipeline/start',200,{admin:true,method:'POST',body:{}});
+    assert.equal(repeated.value.data.pipeline.version,1);
+    assert.equal((await call(pipelinePath,200,{admin:true})).value.data.interviewProcesses,1);
     await change('REJECTED', 409);
     const statusHistory = await call(adminPath + '/history', 200, { admin: true });
     assert.deepEqual(statusHistory.value.data.map(e => e.toStatus), ['SHORTLISTED', 'UNDER_REVIEW', 'SUBMITTED']);
@@ -209,6 +228,8 @@ async function run() {
     assert.equal((await call(adminPath + '/notes', 200, { admin: true })).value.data[0].text, 'Internal fixture note');
     const applicantDetail = await call('/applicant/applications/' + application.id, 200, { cookie: a.cookie });
     assert.equal(applicantDetail.value.data.status, 'SHORTLISTED');
+    assert.equal(applicantDetail.value.data.pipeline.version,1);
+    assert.equal(applicantDetail.value.data.pipeline.rounds[0].name,'Technical round');
     assert.equal(applicantDetail.value.data.profile.fullName, 'First Candidate');
     assert.equal(applicantDetail.value.data.profile.location, 'Hyderabad');
     assert.equal(applicantDetail.value.data.profile.noticePeriodDays,0);
@@ -217,12 +238,38 @@ async function run() {
     assert.equal('notes' in applicantDetail.value.data, false);
     assert.equal('history' in applicantDetail.value.data, false);
 
+    const later=(await submit({jobId:open,resumeId:bDoc,certificateIds:[],privacyAcknowledged:true},201,b.cookie)).value.data;
+    const laterPath='/admin/applications/'+later.id;
+    await call(laterPath+'/status',200,{admin:true,method:'PATCH',body:{status:'UNDER_REVIEW'}});
+    const laterShortlist=await call(laterPath+'/status',200,{admin:true,method:'PATCH',body:{status:'SHORTLISTED'}});
+    assert.equal(laterShortlist.value.data.pipeline.version,2);
+    assert.equal(laterShortlist.value.data.pipeline.rounds[0].name,'Single final interview');
+    assert.equal((await call(adminPath,200,{admin:true})).value.data.pipeline.version,1);
+    const legacyJob=await newJob('legacy-no-pipeline','open');
+    const legacy=(await submit({jobId:legacyJob,resumeId:bDoc,certificateIds:[],privacyAcknowledged:true},201,b.cookie)).value.data;
+    const legacyPath='/admin/applications/'+legacy.id;
+    await call(legacyPath+'/status',200,{admin:true,method:'PATCH',body:{status:'UNDER_REVIEW'}});
+    assert.equal((await call(legacyPath+'/status',200,{admin:true,method:'PATCH',body:{status:'SHORTLISTED'}})).value.data.pipeline,null);
+    await call(legacyPath+'/pipeline/start',409,{admin:true,method:'POST',body:{}});
+    await call('/admin/applications/jobs/'+legacyJob+'/pipeline',200,{admin:true,method:'PUT',body:{expectedVersion:0,rounds:[{name:'HR'}]}});
+    const legacyStarted=await call(legacyPath+'/pipeline/start',200,{admin:true,method:'POST',body:{}});
+    assert.equal(legacyStarted.value.data.pipeline.rounds[0].name,'HR');
     const experiencedJob=await newJob('experienced-open','open');
+    const otherPipelinePath='/admin/applications/jobs/'+experiencedJob+'/pipeline';
+    await call(otherPipelinePath,200,{admin:true,method:'PUT',body:{expectedVersion:0,rounds:[{name:'HR interview'}]}});
     const experiencedApplication=(await submit({jobId:experiencedJob,resumeId:bDoc,certificateIds:[],privacyAcknowledged:true},201,b.cookie)).value.data;
     assert.equal(experiencedApplication.profile.noticePeriodDays,30);
     assert.equal(experiencedApplication.profile.expectedSalaryAnnual,600000);
     assert.deepEqual(experiencedApplication.profile.employmentHistory,history);
-    const experiencedAdmin=(await call('/admin/applications/'+experiencedApplication.id,200,{admin:true})).value.data;
+    const otherAppPath='/admin/applications/'+experiencedApplication.id;
+    await call(otherAppPath+'/pipeline/start',409,{admin:true,method:'POST',body:{}});
+    await call(otherAppPath+'/status',200,{admin:true,method:'PATCH',body:{status:'UNDER_REVIEW'}});
+    await call(otherAppPath+'/status',200,{admin:true,method:'PATCH',body:{status:'SHORTLISTED'}});
+    const experiencedAdmin=(await call(otherAppPath,200,{admin:true})).value.data;
+    assert.equal(experiencedAdmin.pipeline.rounds.length,1);
+    assert.equal(experiencedAdmin.pipeline.rounds[0].name,'HR interview');
+    assert.equal((await call('/applicant/applications/'+experiencedApplication.id,200,{cookie:b.cookie})).value.data.pipeline.rounds[0].name,'HR interview');
+    await call('/applicant/applications/'+experiencedApplication.id,404,{cookie:a.cookie});
     assert.deepEqual(experiencedAdmin.profile.employmentHistory,history);
     await call('/applicant/profile',200,{method:'PATCH',cookie:b.cookie,body:{noticePeriodDays:60,expectedSalaryAnnual:null}});
     const immutableExperienced=(await call('/applicant/applications/'+experiencedApplication.id,200,{cookie:b.cookie})).value.data;
@@ -249,7 +296,7 @@ async function run() {
 
     await pool.query('UPDATE admin_users SET is_active=false WHERE id=$1', [adminId]);
     await call('/admin/applications', [401, 403], { admin: true });
-    console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin.');
+    console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin, job-specific versioned pipelines and independent candidate tracking.');
   } finally {
     await new Promise(resolve => server.close(resolve));
     await db.close();
