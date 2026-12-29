@@ -21,6 +21,21 @@ const line = (max: number) => z.string().trim().max(max).refine(value => !/[\x00
 const para = (max: number) => z.string().trim().max(max).refine(value => !/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/.test(value));
 const webUrl = line(500).refine(value => { if (!value) return true; try {const u=new URL(value);return u.protocol==='https:' && !u.username && !u.password && Boolean(u.hostname);} catch {return false;} }, 'Enter a valid HTTPS URL.');
 const optionalText = (schema: z.ZodType<string>) => schema.nullable().optional().transform(value => value === '' ? null : value);
+const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).refine(value=>value >= '1900-01' && value <= new Date().toISOString().slice(0,7), 'Enter a valid employment month.');
+export const employmentEntry = z.object({
+  company: line(250).refine(value=>value.length>0),
+  designation: line(150).refine(value=>value.length>0),
+  startMonth: month,
+  endMonth: month.nullable(),
+  current: z.boolean(),
+  responsibilities: para(2000).refine(value=>value.length>0),
+}).strict().refine(value=>value.current ? value.endMonth===null : value.endMonth!==null && value.endMonth>=value.startMonth, 'Enter valid employment dates.');
+export type EmploymentEntry = z.infer<typeof employmentEntry>;
+export const employmentHistorySchema = z.array(employmentEntry).max(20);
+export function employmentHistoryComplete(experienceYears:number|null,history:unknown) {
+  const parsed=employmentHistorySchema.safeParse(history);
+  return parsed.success && (!(experienceYears!==null&&experienceYears>0) || parsed.data.length>0);
+}
 export const profilePatch = z.object({
   fullName: z.string().trim().min(2).max(100).refine(value => !/[\x00-\x1f\x7f]/.test(value)).optional(),
   phone: applicantPhoneSchema.optional(),
@@ -35,6 +50,9 @@ export const profilePatch = z.object({
     .transform(value => value && Array.from(new Map(value.map(skill => [skill.toLowerCase(), skill])).values())),
   experienceYears: z.number().min(0).max(60).multipleOf(0.1).nullable().optional(),
   location: optionalText(line(150)),
+  noticePeriodDays: z.number().int().min(0).max(365).nullable().optional(),
+  expectedSalaryAnnual: z.number().int().min(1).max(100000000).nullable().optional(),
+  employmentHistory: employmentHistorySchema.optional(),
 }).strict();
 export type ProfilePatch = z.infer<typeof profilePatch>;
 

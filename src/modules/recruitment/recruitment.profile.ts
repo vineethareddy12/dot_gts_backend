@@ -5,7 +5,7 @@ import { getDatabasePool } from '../../database/connection';
 import type { PageRequest } from '../../shared/pagination';
 import { applicantRequired, collectPage, lockApplicant, notFound, RecruitmentError, transaction, type Queryable } from './recruitment.shared';
 import {
-  MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, readDocument, type DocumentInput, type ProfilePatch,
+  MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, readDocument, employmentHistoryComplete, type EmploymentEntry, type DocumentInput, type ProfilePatch,
 } from './recruitment.validation';
 
 export interface ApplicantProfile {
@@ -13,6 +13,7 @@ export interface ApplicantProfile {
   location: string | null; skills: string[]; experienceYears: number | null;
   college: string | null; graduationYear: number | null; employer: string | null;
   linkedinUrl: string | null; githubUrl: string | null; portfolioUrl: string | null;
+  noticePeriodDays: number | null; expectedSalaryAnnual: number | null; employmentHistory: EmploymentEntry[];
 }
 
 // All new and updated applicant profiles require a phone. Legacy accounts may sign in to supply one.
@@ -23,7 +24,8 @@ export async function profileFor(db: Queryable, id: string): Promise<ApplicantPr
     `SELECT a.full_name AS "fullName", a.email, p.phone, p.education, p.location,
        COALESCE(p.skills, '[]'::jsonb) AS skills, p.experience_years::float AS "experienceYears",
        p.college, p.graduation_year AS "graduationYear", p.employer, p.linkedin_url AS "linkedinUrl",
-       p.github_url AS "githubUrl", p.portfolio_url AS "portfolioUrl"
+       p.github_url AS "githubUrl", p.portfolio_url AS "portfolioUrl", p.notice_period_days AS "noticePeriodDays",
+       p.expected_salary_annual AS "expectedSalaryAnnual", COALESCE(p.employment_history, '[]'::jsonb) AS "employmentHistory"
      FROM applicant_accounts a LEFT JOIN applicant_profiles p ON p.applicant_id = a.id
      WHERE a.id = $1 AND a.status = 'ACTIVE'`, [id],
   );
@@ -44,18 +46,22 @@ export function updateProfile(id: string, patch: ProfilePatch) {
       if (patch[key] !== undefined) Object.assign(merged,{[key]:patch[key]});
     }
     if (mandatoryProfileFields.some(key=>!requiredValuePresent(merged[key]))) {
-      throw new RecruitmentError(400, 'PROFILE_INCOMPLETE', 'Complete all required profile fields before saving. GitHub and portfolio are optional.');
+      throw new RecruitmentError(400, 'PROFILE_INCOMPLETE', 'Complete all required profile fields before saving. Expected salary, GitHub and portfolio are optional.');
+    }
+    const history = patch.employmentHistory ?? existing.employmentHistory;
+    if (!employmentHistoryComplete(merged.experienceYears, history)) {
+      throw new RecruitmentError(400, 'EMPLOYMENT_HISTORY_REQUIRED', 'Enter complete employment history for experienced applicants.');
     }
     if (patch.fullName !== undefined && patch.fullName !== existing.fullName) {
       await client.query('UPDATE applicant_accounts SET full_name = $2, updated_at = now() WHERE id = $1', [id, patch.fullName]);
     }
     await client.query(
-      `INSERT INTO applicant_profiles (applicant_id, phone, education, skills, experience_years, location, college, graduation_year, employer, linkedin_url, github_url, portfolio_url)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12)
+      `INSERT INTO applicant_profiles (applicant_id, phone, education, skills, experience_years, location, college, graduation_year, employer, linkedin_url, github_url, portfolio_url, notice_period_days, expected_salary_annual, employment_history)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb)
        ON CONFLICT (applicant_id) DO UPDATE SET phone = EXCLUDED.phone, education = EXCLUDED.education,
           skills = EXCLUDED.skills, experience_years = EXCLUDED.experience_years, location = EXCLUDED.location,
           college = EXCLUDED.college, graduation_year = EXCLUDED.graduation_year, employer = EXCLUDED.employer,
-          linkedin_url = EXCLUDED.linkedin_url, github_url = EXCLUDED.github_url, portfolio_url = EXCLUDED.portfolio_url, updated_at = now()`,
+          linkedin_url = EXCLUDED.linkedin_url, github_url = EXCLUDED.github_url, portfolio_url = EXCLUDED.portfolio_url, notice_period_days = EXCLUDED.notice_period_days, expected_salary_annual = EXCLUDED.expected_salary_annual, employment_history = EXCLUDED.employment_history, updated_at = now()`,
       [
         id, phone,
         patch.education !== undefined ? patch.education : existing.education,
@@ -68,6 +74,9 @@ export function updateProfile(id: string, patch: ProfilePatch) {
         patch.linkedinUrl !== undefined ? patch.linkedinUrl : existing.linkedinUrl,
         patch.githubUrl !== undefined ? patch.githubUrl : existing.githubUrl,
         patch.portfolioUrl !== undefined ? patch.portfolioUrl : existing.portfolioUrl,
+        patch.noticePeriodDays !== undefined ? patch.noticePeriodDays : existing.noticePeriodDays,
+        patch.expectedSalaryAnnual !== undefined ? patch.expectedSalaryAnnual : existing.expectedSalaryAnnual,
+        JSON.stringify(history),
       ],
     );
     return profileFor(client, id);

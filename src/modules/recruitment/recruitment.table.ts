@@ -19,6 +19,9 @@ ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS employer varchar(250);
 ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS linkedin_url varchar(500);
 ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS github_url varchar(500);
 ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS portfolio_url varchar(500);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS notice_period_days smallint CHECK (notice_period_days BETWEEN 0 AND 365);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS expected_salary_annual integer CHECK (expected_salary_annual BETWEEN 1 AND 100000000);
+ALTER TABLE applicant_profiles ADD COLUMN IF NOT EXISTS employment_history jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(employment_history) = 'array' AND jsonb_array_length(employment_history) <= 20);
 
 CREATE TABLE IF NOT EXISTS applicant_documents (
   id uuid PRIMARY KEY,

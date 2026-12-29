@@ -81,7 +81,7 @@ async function run() {
     return { value, status: res.status, headers: res.headers };
   };
   const register = async (email, fullName) => {
-    await call('/applicant/auth/register', 201, { method: 'POST', body: { email, fullName, password } });
+    await call('/applicant/auth/register', 201, { method: 'POST', body: { email, fullName, password, phone: "+919876543210" } });
     const result = await call('/applicant/auth/login', 200, { method: 'POST', body: { email, password } });
     return { id: result.value.data.id, cookie: result.headers.get('set-cookie').split(';')[0] };
   };
@@ -105,15 +105,27 @@ async function run() {
     const a = await register('first@example.test', 'First Candidate');
     const b = await register('second@example.test', 'Second Candidate');
     const first = await call('/applicant/profile', 200, { cookie: a.cookie });
-    assert.equal(first.value.phoneRequired, false);
+    assert.equal(first.value.phoneRequired, true);
     assert.equal(first.value.data.email, 'first@example.test');
-    assert.equal(first.value.data.phone, null);
+    assert.equal(first.value.data.phone, '+919876543210');
     assert.deepEqual(first.value.data.skills, []);
     await call('/applicant/profile', 400, { method: 'PATCH', cookie: a.cookie, body: { email: 'other@example.test' } });
     await call('/applicant/profile', 403, { method: 'PATCH', cookie: a.cookie, source: null, body: { experienceYears: 0 } });
-    const updated = await call('/applicant/profile', 200, {
-      method: 'PATCH', cookie: a.cookie, body: { experienceYears: 0, skills: ['Testing', 'testing'], location: 'Hyderabad' },
-    });
+    const completeProfile = {education:'B.Tech',college:'Fixture University',graduationYear:2024,experienceYears:0,skills:['Testing','testing'],location:'Hyderabad',employer:'No previous employer',linkedinUrl:'https://www.linkedin.com/in/fixture',noticePeriodDays:0};
+    await call('/applicant/profile',400,{method:'PATCH',cookie:a.cookie,body:{...completeProfile,noticePeriodDays:null}});
+    await call('/applicant/profile',400,{method:'PATCH',cookie:a.cookie,body:{...completeProfile,noticePeriodDays:-1}});
+    await call('/applicant/profile',400,{method:'PATCH',cookie:a.cookie,body:{...completeProfile,expectedSalaryAnnual:-1}});
+    const missingHistory=await call('/applicant/profile',400,{method:'PATCH',cookie:b.cookie,body:{...completeProfile,experienceYears:2,employer:'Fixture Inc.'}});
+    assert.equal(missingHistory.value.code,'EMPLOYMENT_HISTORY_REQUIRED');
+    const history=[{company:'Fixture Inc.',designation:'Engineer',startMonth:'2024-01',endMonth:'2025-12',current:false,responsibilities:'Testing and development.'}];
+    await call('/applicant/profile',400,{method:'PATCH',cookie:b.cookie,body:{...completeProfile,experienceYears:2,employer:'Fixture Inc.',employmentHistory:[{...history[0],endMonth:'2023-12'}]}});
+    const experienced=await call('/applicant/profile',200,{method:'PATCH',cookie:b.cookie,body:{...completeProfile,experienceYears:2,employer:'Fixture Inc.',employmentHistory:history,noticePeriodDays:30,expectedSalaryAnnual:600000}});
+    assert.deepEqual(experienced.value.data.employmentHistory,history);
+    assert.equal(experienced.value.data.expectedSalaryAnnual,600000);
+    const updated = await call('/applicant/profile', 200, {method:'PATCH',cookie:a.cookie,body:completeProfile});
+    assert.equal(updated.value.data.noticePeriodDays,0);
+    assert.equal(updated.value.data.expectedSalaryAnnual,null);
+    assert.deepEqual(updated.value.data.employmentHistory,[]);
     assert.equal(updated.value.data.experienceYears, 0);
     assert.equal(updated.value.data.skills.length, 1);
 
@@ -151,9 +163,13 @@ async function run() {
     for (const jobId of [closed, expired, draft]) {
       assert.equal((await submit({ ...request, jobId }, 409)).value.code, 'JOB_NOT_OPEN');
     }
-    process.env.APPLICANT_PROFILE_REQUIRE_PHONE = 'true';
+    await pool.query('UPDATE applicant_profiles SET notice_period_days=NULL WHERE applicant_id=$1',[a.id]);
     assert.equal((await submit(request, 400)).value.code, 'PROFILE_INCOMPLETE');
-    delete process.env.APPLICANT_PROFILE_REQUIRE_PHONE;
+    await pool.query('UPDATE applicant_profiles SET notice_period_days=0 WHERE applicant_id=$1',[a.id]);
+    await pool.query("UPDATE applicant_profiles SET employment_history='[]'::jsonb WHERE applicant_id=$1",[b.id]);
+    assert.equal((await submit({...request,resumeId:bDoc,certificateIds:[]},400,b.cookie)).value.code,'PROFILE_INCOMPLETE');
+    await call('/applicant/profile',200,{method:'PATCH',cookie:b.cookie,body:{employmentHistory:history}});
+
 
     const parallel = await Promise.all([submit(request, [201, 409]), submit(request, [201, 409])]);
     assert.deepEqual(parallel.map(r => r.status).sort(), [201, 409]);
@@ -161,12 +177,14 @@ async function run() {
     const application = parallel.find(r => r.status === 201).value.data;
     assert.match(application.reference, /^GTS-\d{4}-[0-9A-F]{32}$/);
     assert.equal(application.profile.experienceYears, 0);
+    assert.equal(application.profile.noticePeriodDays,0);
+    assert.equal(application.profile.expectedSalaryAnnual,null);
     assert.deepEqual(application.documents.map(d => d.id), [resumeId, certId]);
     assert.ok(application.documents.every(d => d.attached && !('content' in d)));
     await call('/applicant/applications/' + application.id, 404, { cookie: b.cookie });
     await call('/applicant/documents/' + resumeId, 409, { method: 'DELETE', cookie: a.cookie });
     await call('/applicant/documents/' + ownOther, 200, { method: 'DELETE', cookie: a.cookie });
-    await call('/applicant/profile', 200, { method: 'PATCH', cookie: a.cookie, body: { fullName: 'Updated Name', location: 'Bengaluru' } });
+    await call('/applicant/profile', 200, { method: 'PATCH', cookie: a.cookie, body: { fullName: 'Updated Name', location: 'Bengaluru', noticePeriodDays:30, expectedSalaryAnnual:500000 } });
 
     const adminPath = '/admin/applications/' + application.id;
     const summary = await call('/admin/applications?status=SUBMITTED&search=first&jobId=' + open, 200, { admin: true });
@@ -185,16 +203,31 @@ async function run() {
     await change('UNDER_REVIEW', 200);
     await change('SHORTLISTED', 200);
     await change('REJECTED', 409);
-    const history = await call(adminPath + '/history', 200, { admin: true });
-    assert.deepEqual(history.value.data.map(e => e.toStatus), ['SHORTLISTED', 'UNDER_REVIEW', 'SUBMITTED']);
+    const statusHistory = await call(adminPath + '/history', 200, { admin: true });
+    assert.deepEqual(statusHistory.value.data.map(e => e.toStatus), ['SHORTLISTED', 'UNDER_REVIEW', 'SUBMITTED']);
     await call(adminPath + '/notes', 201, { admin: true, method: 'POST', body: { text: 'Internal fixture note' } });
     assert.equal((await call(adminPath + '/notes', 200, { admin: true })).value.data[0].text, 'Internal fixture note');
     const applicantDetail = await call('/applicant/applications/' + application.id, 200, { cookie: a.cookie });
     assert.equal(applicantDetail.value.data.status, 'SHORTLISTED');
     assert.equal(applicantDetail.value.data.profile.fullName, 'First Candidate');
     assert.equal(applicantDetail.value.data.profile.location, 'Hyderabad');
+    assert.equal(applicantDetail.value.data.profile.noticePeriodDays,0);
+    assert.equal(applicantDetail.value.data.profile.expectedSalaryAnnual,null);
+    assert.equal(detail.value.data.profile.noticePeriodDays,0);
     assert.equal('notes' in applicantDetail.value.data, false);
     assert.equal('history' in applicantDetail.value.data, false);
+
+    const experiencedJob=await newJob('experienced-open','open');
+    const experiencedApplication=(await submit({jobId:experiencedJob,resumeId:bDoc,certificateIds:[],privacyAcknowledged:true},201,b.cookie)).value.data;
+    assert.equal(experiencedApplication.profile.noticePeriodDays,30);
+    assert.equal(experiencedApplication.profile.expectedSalaryAnnual,600000);
+    assert.deepEqual(experiencedApplication.profile.employmentHistory,history);
+    const experiencedAdmin=(await call('/admin/applications/'+experiencedApplication.id,200,{admin:true})).value.data;
+    assert.deepEqual(experiencedAdmin.profile.employmentHistory,history);
+    await call('/applicant/profile',200,{method:'PATCH',cookie:b.cookie,body:{noticePeriodDays:60,expectedSalaryAnnual:null}});
+    const immutableExperienced=(await call('/applicant/applications/'+experiencedApplication.id,200,{cookie:b.cookie})).value.data;
+    assert.equal(immutableExperienced.profile.noticePeriodDays,30);
+    assert.equal(immutableExperienced.profile.expectedSalaryAnnual,600000);
 
     // Populate bounded metadata to test server-side record cap and stable order.
     for (let i = 0; i < 18; i++) {
