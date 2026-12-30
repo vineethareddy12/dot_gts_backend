@@ -124,9 +124,9 @@ export const auditLogsTable = {
           ' ORDER BY timestamp DESC, id ASC LIMIT $1 OFFSET $2', [page.pageSize, page.offset]),
       ]);
       return { data: res.rows as AuditRecord[], pagination: pageMetadata(page, count.rows[0].total) };
-    } catch {
-      const records = loginsOnly ? inMemoryLogs.filter((record) => record.action.includes('LOGIN')) : inMemoryLogs;
-      return { data: records.slice(page.offset, page.offset + page.pageSize), pagination: pageMetadata(page, records.length) };
+    } catch (error) {
+      // Do not replace persisted history with an incomplete process-local list.
+      throw error;
     }
   },
 };

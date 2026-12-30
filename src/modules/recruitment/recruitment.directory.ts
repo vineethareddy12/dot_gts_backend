@@ -3,7 +3,7 @@ import {getDatabasePool} from '../../database/connection';
 import type {PageRequest} from '../../shared/pagination';
 import {collectPage,transaction,notFound,RecruitmentError} from './recruitment.shared';
 import {profileFor} from './recruitment.profile';
-import {listOwnApplications} from './recruitment.applications';
+import {listOwnApplications,stagePredicates} from './recruitment.applications';
 type Actor={id:string;email:string;fullName:string;role:string};
 type Filters={search?:string;status?:'ACTIVE'|'DISABLED';jobId?:string;applicationStatus?:string};
 const select='a.id,a.full_name AS "fullName",a.email,a.status,a.created_at AS "createdAt",p.location,p.education,p.phone,(SELECT count(*)::int FROM applicant_applications x WHERE x.applicant_id=a.id) AS "applicationCount"';
@@ -44,11 +44,12 @@ export async function overview(){
  (SELECT count(*)::int FROM job_postings WHERE status='draft') AS "draftJobs",
  (SELECT count(*)::int FROM applicant_applications WHERE status='SUBMITTED') AS "submitted",
  (SELECT count(*)::int FROM applicant_applications WHERE status='UNDER_REVIEW') AS "underReview",
- (SELECT count(*)::int FROM applicant_applications a WHERE a.status='SHORTLISTED' AND NOT EXISTS(SELECT 1 FROM applicant_recruitment_processes r WHERE r.application_id=a.id AND r.outcome IN ('SELECTED','NOT_SELECTED'))) AS "shortlisted",
- (SELECT count(*)::int FROM applicant_recruitment_processes WHERE outcome='SELECTED') AS "selected",
+ (SELECT count(*)::int FROM applicant_applications a WHERE ${stagePredicates.IN_PROCESS}) AS "shortlisted",
+ (SELECT count(*)::int FROM applicant_applications a WHERE ${stagePredicates.SELECTED}) AS "selected",
  (SELECT count(*)::int FROM applicant_offers WHERE released_at IS NOT NULL) AS "issuedOfferVersions",
- (SELECT count(*)::int FROM applicant_offers WHERE state='ACCEPTED') AS "acceptedOffers",
- (SELECT count(*)::int FROM applicant_onboarding o JOIN employees e ON e.id=o.employee_id WHERE e.status='PENDING') AS "onboardingPending",
- (SELECT count(*)::int FROM applicant_onboarding o JOIN employees e ON e.id=o.employee_id WHERE e.status='ACTIVE') AS "employeesOnboarded"`);
+ (SELECT count(*)::int FROM applicant_applications a WHERE ${stagePredicates.OFFER_ISSUED}) AS "issuedApplications",
+ (SELECT count(*)::int FROM applicant_applications a WHERE ${stagePredicates.OFFER_ACCEPTED}) AS "acceptedOffers",
+ (SELECT count(*)::int FROM applicant_applications a WHERE ${stagePredicates.ONBOARDING_PENDING}) AS "onboardingPending",
+ (SELECT count(*)::int FROM applicant_applications a WHERE ${stagePredicates.ONBOARDED}) AS "employeesOnboarded"`);
  return r.rows[0];
 }

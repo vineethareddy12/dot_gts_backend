@@ -510,6 +510,15 @@ async function run() {
     assert.equal(ownOffers.value.data[0].id,offer4);assert.equal(ownOffers.value.data[0].state,'ACCEPTED');
     assert.equal((await call('/applicant/offers',200,{cookie:b.cookie})).value.data.length,0);
     assert.equal((await call('/admin/applications/overview',200,{admin:true})).value.data.acceptedOffers,1);
+    const kpis=(await call('/admin/applications/overview',200,{admin:true})).value.data;
+    for(const [key,stage] of Object.entries({shortlisted:'IN_PROCESS',selected:'SELECTED',issuedApplications:'OFFER_ISSUED',acceptedOffers:'OFFER_ACCEPTED',onboardingPending:'ONBOARDING_PENDING',employeesOnboarded:'ONBOARDED'})){
+      const list=(await call('/admin/applications?stage='+stage+'&page=1&pageSize=10',200,{admin:true})).value;
+      assert.equal(list.pagination.total,kpis[key],key+' matches drilldown records');
+      assert.ok(list.data.length<=10);
+    }
+    await call('/admin/applications?stage=INVALID',400,{admin:true});
+    console.log('PASS: recruitment overview KPI counts match every stage-filtered list and invalid filters are rejected.');
+
     await pool.query("UPDATE admin_users SET role='RECRUITER' WHERE id=$1",[adminId]);
     await call('/admin/applicants/'+b.id+'/status',403,{method:'PATCH',admin:true,body:{status:'DISABLED'}});
     await pool.query("UPDATE admin_users SET role='HR_MANAGER' WHERE id=$1",[adminId]);

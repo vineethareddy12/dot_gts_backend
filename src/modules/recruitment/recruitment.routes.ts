@@ -15,7 +15,7 @@ import { JobsError, verifyJobsActor } from '../admin/jobs/admin.jobs.service';
 import { sessionCookie } from '../applicant/auth/applicant.auth.routes';
 import { createApplicantAuthService, type ApplicantIdentity } from '../applicant/auth/applicant.auth.service';
 import {
-  addNote, applyForJob, getAdminApplication, getAttachedDocument, getOwnApplication, listAdminApplications,
+  addNote, applyForJob, getAdminApplication, getAttachedDocument, getOwnApplication, listAdminApplications, dashboardStages,
   listHistory, listNotes, listOwnApplications, updateStatus,
 } from './recruitment.applications';
 import {
@@ -190,8 +190,9 @@ adminRecruitmentRoutes.get('/', adminHandler(async (req, res) => {
   const filters = body({
     jobId: queryString(req.query.jobId, 'jobId', 64),
     status: queryString(req.query.status, 'status', 30),
+    stage: queryString(req.query.stage, 'stage', 30),
     search: queryString(req.query.search, 'search', 100),
-  }, z.object({ jobId: jobIdentifier.optional(), status: z.enum(applicationStatuses).optional(), search: z.string().optional() }),
+  }, z.object({ jobId: jobIdentifier.optional(), status: z.enum(applicationStatuses).optional(), stage: z.enum(dashboardStages).optional(), search: z.string().optional() }),
   'Invalid application filters.');
   res.json({ success: true, ...await listAdminApplications(filters, page(req)) });
 }));

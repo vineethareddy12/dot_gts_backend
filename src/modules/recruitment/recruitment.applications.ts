@@ -18,7 +18,17 @@ export interface ApplicationSummary {
 }
 export interface AdminApplicationSummary extends ApplicationSummary { fullName: string; email: string; interviewStage?: string | null; interviewPosition?:number|null; interviewState?:string|null; recruitmentOutcome?:string|null }
 type Staff = { id: string; email: string; fullName: string; role: string };
-type Filters = { jobId?: string; search?: string; status?: ApplicationStatus };
+export const dashboardStages = ['IN_PROCESS','SELECTED','OFFER_ISSUED','OFFER_ACCEPTED','ONBOARDING_PENDING','ONBOARDED'] as const;
+export type DashboardStage = typeof dashboardStages[number];
+export const stagePredicates: Record<DashboardStage,string> = {
+  IN_PROCESS: "a.status='SHORTLISTED' AND NOT EXISTS(SELECT 1 FROM applicant_recruitment_processes r WHERE r.application_id=a.id AND r.outcome IN ('SELECTED','NOT_SELECTED'))",
+  SELECTED: "EXISTS(SELECT 1 FROM applicant_recruitment_processes r WHERE r.application_id=a.id AND r.outcome='SELECTED')",
+  OFFER_ISSUED: "EXISTS(SELECT 1 FROM applicant_offers o WHERE o.application_id=a.id AND o.released_at IS NOT NULL)",
+  OFFER_ACCEPTED: "EXISTS(SELECT 1 FROM applicant_offers o WHERE o.application_id=a.id AND o.state='ACCEPTED')",
+  ONBOARDING_PENDING: "EXISTS(SELECT 1 FROM applicant_onboarding o JOIN employees e ON e.id=o.employee_id WHERE o.application_id=a.id AND e.status='PENDING')",
+  ONBOARDED: "EXISTS(SELECT 1 FROM applicant_onboarding o JOIN employees e ON e.id=o.employee_id WHERE o.application_id=a.id AND e.status='ACTIVE')"
+};
+type Filters = { jobId?: string; search?: string; status?: ApplicationStatus; stage?: DashboardStage };
 const appFields = 'a.id, a.reference, a.status, a.job_id AS "jobId", a.job_title AS "jobTitle", ' +
   'a.submitted_at AS "submittedAt", a.updated_at AS "updatedAt"';
 const appTrackingFields = appFields + `, (SELECT v.rounds->(p.current_round-1)->>'name' FROM applicant_recruitment_processes p JOIN job_recruitment_pipeline_versions v ON v.job_id=p.job_id AND v.version=p.pipeline_version WHERE p.application_id=a.id) AS "interviewStage",
@@ -43,6 +53,7 @@ export function listAdminApplications(filters: Filters, page: PageRequest) {
   const clauses = ['TRUE'];
   const bind = (value: string) => '$' + values.push(value);
   if (filters.status) clauses.push('a.status = ' + bind(filters.status));
+  if (filters.stage) clauses.push(stagePredicates[filters.stage]);
   if (filters.jobId) clauses.push('a.job_id = ' + bind(filters.jobId));
   if (filters.search) {
     const key = bind(filters.search);

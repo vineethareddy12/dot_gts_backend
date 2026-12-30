@@ -10,46 +10,13 @@ import { getDatabasePool } from '../../../database/connection';
 
 class AdminDashboardService {
   async getStats(): Promise<DashboardStats> {
-    const stats: DashboardStats = {
-      totalAdmins: 1,
-      activeAdmins: 1,
-      totalAuditLogs: 0,
-      recentLoginsCount: 0,
-    };
-
-    try {
-      const pool = getDatabasePool();
-
-      // Real query for admin users
-      const adminRes = await pool.query(`
-        SELECT 
-          COUNT(*)::int AS total,
-          COUNT(*) FILTER (WHERE is_active = TRUE)::int AS active
-        FROM admin_users
-      `);
-
-      if (adminRes.rows[0]) {
-        stats.totalAdmins = adminRes.rows[0].total || 1;
-        stats.activeAdmins = adminRes.rows[0].active || 1;
-      }
-
-      // Real query for audit logs
-      const auditRes = await pool.query(`
-        SELECT 
-          COUNT(*)::int AS total,
-          COUNT(*) FILTER (WHERE action LIKE '%LOGIN%')::int AS logins
-        FROM audit_logs
-      `);
-
-      if (auditRes.rows[0]) {
-        stats.totalAuditLogs = auditRes.rows[0].total || 0;
-        stats.recentLoginsCount = auditRes.rows[0].logins || 0;
-      }
-    } catch (err: any) {
-      console.warn('[AdminDashboardService] Database query error:', err.message);
-    }
-
-    return stats;
+    const pool = getDatabasePool();
+    const [adminRes,auditRes] = await Promise.all([
+      pool.query('SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_active=TRUE)::int AS active FROM admin_users'),
+      pool.query("SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE action LIKE '%LOGIN%')::int AS logins FROM audit_logs")
+    ]);
+    return {totalAdmins:adminRes.rows[0].total,activeAdmins:adminRes.rows[0].active,
+      totalAuditLogs:auditRes.rows[0].total,recentLoginsCount:auditRes.rows[0].logins};
   }
 
   async getRecentActivities(page: PageRequest, loginsOnly: boolean) {
