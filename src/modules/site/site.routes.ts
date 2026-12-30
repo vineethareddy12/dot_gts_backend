@@ -11,7 +11,7 @@ const wrap=(f:(req:AuthenticatedAdminRequest,res:Response)=>Promise<void>)=>asyn
 const staff=async(req:AuthenticatedAdminRequest)=>{if(!req.adminUser)throw new RecruitmentError(401,'ADMIN_REQUIRED','Sign in first.');await verifyJobsActor(req.adminUser);return {id:req.adminUser.id,email:req.adminUser.email,fullName:req.adminUser.name,role:req.adminUser.role};};
 const read=<T>(schema:z.ZodType<T,z.ZodTypeDef,unknown>,b:unknown):T=>{const r=schema.safeParse(b);if(!r.success)throw new RecruitmentError(400,'INVALID_FIELDS','Check all required fields and file limits.');return r.data;};
 const serviceId=(req:Request)=>read(z.string().min(1).max(100).regex(/^[a-zA-Z0-9-]+$/),req.params.id);
-const enquiryId=(req:Request)=>read(z.string().uuid(),req.params.id);
+const enquiryId=(req:Request)=>read(z.string().min(1).max(64).regex(/^[a-zA-Z0-9_-]+$/),req.params.id);
 const page=(req:Request)=>readPagination(req.query.page,req.query.pageSize);
 function sendImage(res:Response,im:{mime:string;image:Buffer}){res.set({'Content-Type':im.mime,'Content-Disposition':'inline','X-Content-Type-Options':'nosniff','Cache-Control':'no-store'}).send(im.image);}
 export const publicSiteRoutes=Router();

@@ -508,11 +508,16 @@ async function run() {
     console.log('PASS: applicant directory, same-job/stage filtering, account deactivation and session revocation, active re-login, audit, applicant-only offers and real recruitment metrics.');
     // Company content, services and contact enquiry persistence: isolated DB only.
     const {siteSchema,seedSite}=require('../src/modules/site/site.table.ts');
-    await db.exec(siteSchema);await seedSite(pool);await seedSite(pool);
+    const legacyContactSchema=fs.readFileSync('database/schema.sql','utf8').split('CREATE TABLE IF NOT EXISTS contact_enquiries (')[1].split(');')[0];
+    await db.exec('CREATE TABLE IF NOT EXISTS contact_enquiries ('+legacyContactSchema+');');
+    await db.exec("INSERT INTO contact_enquiries(id,enquiry_number,name,email,subject,message,status) VALUES('legacy-enquiry','LEGACY-001','QA Legacy','legacy@example.test','QA old record','Legacy record retained','CLOSED')");
+    await db.exec(siteSchema);await db.exec(siteSchema);await seedSite(pool);await seedSite(pool);
     const publicCompany=await call('/public/company',200);assert.equal(publicCompany.value.data.name,'GTSInfo');
     const catalog=await call('/public/services?page=1&pageSize=10',200);assert.equal(catalog.value.pagination.total,6);
     await call('/admin/content/company',403,{admin:true});await call('/admin/enquiries',401);
     await pool.query("UPDATE admin_users SET role='SUPER_ADMIN' WHERE id=$1",[adminId]);
+    const legacyEnquiry=(await call('/admin/enquiries/legacy-enquiry',200,{admin:true})).value.data;assert.equal(legacyEnquiry.fullName,'QA Legacy');assert.equal(legacyEnquiry.status,'RESOLVED');assert.equal(legacyEnquiry.version,1);
+    const legacyList=(await call('/admin/enquiries?search=QA%20old%20record&status=RESOLVED',200,{admin:true})).value;assert.equal(legacyList.pagination.total,1);
     const company=(await call('/admin/content/company',200,{admin:true})).value.data;
     const changed=await call('/admin/content/company',200,{admin:true,method:'PUT',body:{version:company.version,data:{...company.data,mission:'QA mission content'}}});
     assert.equal((await call('/public/company',200)).value.data.mission,'QA mission content');

@@ -63,24 +63,24 @@ export function clearImage(id:string,version:number,actor:Staff){return transact
  const r=await c.query("UPDATE site_services SET image=NULL,image_mime=NULL,version=version+1,updated_at=now() WHERE id=$1 AND version=$2 AND status<>'archived' RETURNING data->>'title' AS title",[id,version]);if(!r.rows[0])throw conflict('Service changed or archived. Reload first.');await audit(c,actor,'SERVICE','SERVICE_IMAGE_REMOVED','SERVICE',id,r.rows[0].title,'Reverted to icon');return findService(c,id);
 });}
 export async function getImage(id:string,admin=false){const r=(await db().query('SELECT image,image_mime AS mime FROM site_services WHERE id=$1 AND image IS NOT NULL'+(admin?'':" AND status='published'"),[id])).rows[0];if(!r)throw notFound('Service image');return {mime:r.mime,image:Buffer.from(r.image)};}
-const contactFields='id,full_name AS "fullName",email,phone,subject,message,status,version,created_at AS "createdAt",updated_at AS "updatedAt"';
+const contactFields=`id,name AS "fullName",email,phone,subject,message,CASE WHEN status='CLOSED' THEN 'RESOLVED' ELSE status END AS status,version,created_at AS "createdAt",updated_at AS "updatedAt"`;
 async function rate(c:Queryable,key:string,bucket:number,limit:number){
  const r=await c.query('INSERT INTO contact_rate_limits(rate_key,bucket,hits) VALUES($1,$2,1) ON CONFLICT(rate_key) DO UPDATE SET bucket=EXCLUDED.bucket,hits=CASE WHEN contact_rate_limits.bucket<>EXCLUDED.bucket THEN 1 ELSE contact_rate_limits.hits+1 END WHERE contact_rate_limits.bucket<>EXCLUDED.bucket OR contact_rate_limits.hits<$3 RETURNING hits',[key,bucket,limit]);if(!r.rows[0])throw new RecruitmentError(429,'RATE_LIMITED','Too many enquiries. Please try later.');
 }
 export function submitContact(input:z.infer<typeof contactInput>,ip:string){
  if(input.website)throw new RecruitmentError(400,'INVALID_FIELDS','Invalid enquiry.');
  return transaction(async c=>{
-  const same=(await c.query('SELECT id,full_name,email,phone,subject,message FROM contact_enquiries WHERE id=$1',[input.requestId])).rows[0];
-  if(same){if(same.email!==input.email||same.full_name!==input.name||same.subject!==input.subject||same.message!==input.message||String(same.phone??'')!==input.phone)throw conflict('Enquiry request id has already been used.');return {id:same.id};}
+  const same=(await c.query('SELECT id,name,email,phone,subject,message FROM contact_enquiries WHERE id=$1',[input.requestId])).rows[0];
+  if(same){if(same.email!==input.email||same.name!==input.name||same.subject!==input.subject||same.message!==input.message||String(same.phone??'')!==input.phone)throw conflict('Enquiry request id has already been used.');return {id:same.id};}
   const bucket=Math.floor(Date.now()/3600000),digest=(s:string)=>createHmac('sha256',env.JWT_SECRET).update(s).digest('hex');
   await rate(c,digest('mail:'+input.email),bucket,5);await rate(c,digest('ip:'+ip),bucket,50);
-  const r=await c.query("INSERT INTO contact_enquiries(id,full_name,email,phone,subject,message) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING RETURNING id",[input.requestId,input.name,input.email,input.phone||null,input.subject,input.message]);
-  if(!r.rows[0]){const row=(await c.query('SELECT full_name,email,phone,subject,message FROM contact_enquiries WHERE id=$1',[input.requestId])).rows[0];if(!row||row.email!==input.email||row.full_name!==input.name||row.subject!==input.subject||row.message!==input.message||String(row.phone??'')!==input.phone)throw conflict('Enquiry request id has already been used.');}
+  const r=await c.query("INSERT INTO contact_enquiries(id,enquiry_number,name,email,phone,subject,message) VALUES($1,$7,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING RETURNING id",[input.requestId,input.name,input.email,input.phone||null,input.subject,input.message,input.requestId.replace(/-/g,'')]);
+  if(!r.rows[0]){const row=(await c.query('SELECT name,email,phone,subject,message FROM contact_enquiries WHERE id=$1',[input.requestId])).rows[0];if(!row||row.email!==input.email||row.name!==input.name||row.subject!==input.subject||row.message!==input.message||String(row.phone??'')!==input.phone)throw conflict('Enquiry request id has already been used.');}
   return {id:input.requestId};
  });
 }
 export function listContacts(page:PageRequest,search?:string,status?:string){
- const values:string[]=[],where=['TRUE'],bind=(x:string)=>'$'+values.push(x);if(status)where.push('status='+bind(status));if(search){const p=bind(search);where.push(`(strpos(lower(full_name),lower(${p}))>0 OR strpos(lower(email),lower(${p}))>0 OR strpos(lower(subject),lower(${p}))>0)`);}
+ const values:string[]=[],where=['TRUE'],bind=(x:string)=>'$'+values.push(x);if(status)where.push(status==='RESOLVED'?"status IN ('RESOLVED','CLOSED')":'status='+bind(status));if(search){const p=bind(search);where.push(`(strpos(lower(name),lower(${p}))>0 OR strpos(lower(email),lower(${p}))>0 OR strpos(lower(subject),lower(${p}))>0)`);}
  return collectPage(db(),page,{from:'contact_enquiries',where:where.join(' AND '),values,select:contactFields,sort:'created_at DESC,id ASC',sortColumn:'createdAt'});
 }
 export async function readContact(id:string){const r=(await db().query('SELECT '+contactFields+' FROM contact_enquiries WHERE id=$1',[id])).rows[0];if(!r)throw notFound('Enquiry');return r;}

@@ -13,14 +13,21 @@ CREATE TABLE IF NOT EXISTS site_services (
 );
 CREATE INDEX IF NOT EXISTS site_services_status_order_idx ON site_services(status,display_order,id);
 CREATE TABLE IF NOT EXISTS contact_enquiries (
- id uuid PRIMARY KEY, full_name varchar(100) NOT NULL, email varchar(254) NOT NULL, phone varchar(24),
- subject varchar(160) NOT NULL, message varchar(4000) NOT NULL,
- status text NOT NULL DEFAULT 'NEW' CHECK(status IN ('NEW','IN_PROGRESS','RESOLVED')),
+ id varchar(64) PRIMARY KEY, enquiry_number varchar(32) UNIQUE NOT NULL, name varchar(120) NOT NULL, email varchar(254) NOT NULL, phone varchar(24),
+ subject varchar(200) NOT NULL, message text NOT NULL,
+ status varchar(32) NOT NULL DEFAULT 'NEW' CHECK(status IN ('NEW','IN_PROGRESS','RESOLVED','CLOSED')),
+ resolved_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL, resolution_notes text,
  created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(), version integer NOT NULL DEFAULT 1
 );
+ALTER TABLE contact_enquiries ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1;
+DO $$ BEGIN
+ IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='contact_enquiries' AND column_name='email' AND character_maximum_length<254) THEN
+  ALTER TABLE contact_enquiries ALTER COLUMN email TYPE varchar(254);
+ END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS contact_enquiries_status_created_idx ON contact_enquiries(status,created_at DESC,id);
 CREATE TABLE IF NOT EXISTS contact_enquiry_history (
- id uuid PRIMARY KEY, enquiry_id uuid NOT NULL REFERENCES contact_enquiries(id) ON DELETE RESTRICT,
+ id uuid PRIMARY KEY, enquiry_id varchar(64) NOT NULL REFERENCES contact_enquiries(id) ON DELETE RESTRICT,
  old_status text NOT NULL,new_status text NOT NULL, remarks varchar(1000) NOT NULL DEFAULT '',
  actor_id varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,actor_name varchar(150) NOT NULL,created_at timestamptz NOT NULL DEFAULT now()
 );
