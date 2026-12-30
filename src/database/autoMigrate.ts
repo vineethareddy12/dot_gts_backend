@@ -1,3 +1,4 @@
+import {initSiteTables} from '../modules/site/site.table';
 import { Client } from 'pg';
 import { env } from '../config/env';
 import { initAdminUsersTable } from '../modules/admin/auth/admin.auth.table';
@@ -57,6 +58,7 @@ export async function autoMigrateDatabase(): Promise<{ success: boolean; message
     await initEmployeeModuleTables();
     await initApplicantAuthTables();
     await initRecruitmentTables();
+    await initSiteTables();
 
     console.log('✅ Active Tables verified & created automatically:');
     console.log('   • admin_users (auth)');

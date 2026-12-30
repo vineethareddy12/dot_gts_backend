@@ -1,3 +1,4 @@
+import {publicSiteRoutes,adminContentRoutes,adminEnquiryRoutes} from '../modules/site/site.routes';
 // ============================================================
 // Backend Master Router – aggregates all module routers
 // Mounted at: /api/v1
@@ -44,6 +45,8 @@ router.use('/admin/employees', adminEmployeeRoutes);
 router.use('/admin/jobs', adminJobsRoutes);
 router.use('/admin/applications', adminRecruitmentRoutes);
 router.use('/admin/applicants', adminApplicantDirectoryRoutes);
+router.use('/admin/content',adminContentRoutes);
+router.use('/admin/enquiries',adminEnquiryRoutes);
 
 // ─── Public Verification & Self-Service Onboarding ───────────
 router.get('/verify/card/:token', adminEmployeeController.verifyCard);
@@ -56,6 +59,6 @@ router.use('/applicant', applicantRecruitmentRoutes);
 
 // ─── Public Website ────────────────────────────────────────────
 router.use('/public/jobs', publicJobRoutes);
-// router.use('/public/contact', publicContactRoutes);
+router.use('/public',publicSiteRoutes);
 
 export default router;
