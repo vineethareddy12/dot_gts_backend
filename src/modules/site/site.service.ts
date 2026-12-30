@@ -80,7 +80,7 @@ export function submitContact(input:z.infer<typeof contactInput>,ip:string){
  });
 }
 export function listContacts(page:PageRequest,search?:string,status?:string){
- const values:string[]=[],where=['TRUE'],bind=(x:string)=>'$'+values.push(x);if(status)where.push(status==='RESOLVED'?"status IN ('RESOLVED','CLOSED')":'status='+bind(status));if(search){const p=bind(search);where.push(`(strpos(lower(name),lower(${p}))>0 OR strpos(lower(email),lower(${p}))>0 OR strpos(lower(subject),lower(${p}))>0)`);}
+ const values:string[]=[],where=['TRUE'],bind=(x:string)=>'$'+values.push(x);if(status)where.push(status==='RESOLVED'?"status IN ('RESOLVED','CLOSED')":'status='+bind(status));if(search){const p=bind(search);where.push(`(lower(id)=lower(${p}) OR strpos(lower(name),lower(${p}))>0 OR strpos(lower(email),lower(${p}))>0 OR strpos(lower(subject),lower(${p}))>0)`);}
  return collectPage(db(),page,{from:'contact_enquiries',where:where.join(' AND '),values,select:contactFields,sort:'created_at DESC,id ASC',sortColumn:'createdAt'});
 }
 export async function readContact(id:string){const r=(await db().query('SELECT '+contactFields+' FROM contact_enquiries WHERE id=$1',[id])).rows[0];if(!r)throw notFound('Enquiry');return r;}

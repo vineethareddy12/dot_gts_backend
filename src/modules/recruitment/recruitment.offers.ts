@@ -1,3 +1,4 @@
+import { makeOfferPdf, offerReference, type OfferSnapshot } from './offer-pdf';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getDatabasePool } from '../../database/connection';
@@ -9,14 +10,18 @@ import type { PageRequest } from '../../shared/pagination';
 const nonblank=(max:number)=>z.string().trim().min(1).max(max).refine(s=>!/[\x00-\x1f\x7f]/.test(s));
 export const offerInput=documentInput.omit({kind:true}).extend({
  requestId:routeId, designation:nonblank(150), joiningDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{const d=new Date(s+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s;}),
- respondBy:z.string().datetime({offset:true}), annualCtc:z.number().int().positive().max(100000000).nullable(),
+ respondBy:z.string().datetime({offset:true}), annualCtc:z.number().int().positive().max(100000000).nullable(),revisionReason:z.string().trim().max(500).optional(),
 }).strict();
+export const generatedOfferInput=offerInput.omit({fileName:true,contentBase64:true,annualCtc:true}).extend({
+ terms:z.object({department:nonblank(120),employmentType:z.enum(['Full-Time','Part-Time','Contract','Internship']),compensationBasis:z.enum(['ANNUAL_CTC','MONTHLY_SALARY','MONTHLY_STIPEND']),compensationAmount:z.number().int().positive().max(100000000),location:nonblank(180),workMode:z.enum(['On-site','Hybrid','Remote']),probation:z.string().trim().max(150),terms:z.string().trim().min(10).max(6000).refine(s=>!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s)),signatoryName:nonblank(150),signatoryDesignation:nonblank(150),applicantAddress:z.string().trim().max(400).optional()}).strict()
+}).strict().refine(v=>v.terms.employmentType==='Internship'?v.terms.compensationBasis==='MONTHLY_STIPEND':v.terms.compensationBasis!=='MONTHLY_STIPEND','Select compensation appropriate to the employment type.');
 export const offerDecision=z.object({action:z.enum(['ACCEPT','DECLINE']),note:z.string().trim().max(1000).default('')}).strict();
 export type OfferInput=z.infer<typeof offerInput>;
 type Staff={id:string;email:string;role:string};
 type State='DRAFT'|'RELEASED'|'ACCEPTED'|'DECLINED'|'WITHDRAWN';
 export type Offer={id:string;version:number;designation:string;joiningDate:string;respondBy:string;annualCtc:number|null;fileName:string;sizeBytes:number;state:State;createdAt:string;releasedAt:string|null;respondedAt:string|null;responseNote:string|null;expired:boolean};
 const fields=`id,version,designation,joining_date::text AS "joiningDate",respond_by AS "respondBy",annual_ctc AS "annualCtc",file_name AS "fileName",size_bytes AS "sizeBytes",state,created_at AS "createdAt",released_at AS "releasedAt",responded_at AS "respondedAt",response_note AS "responseNote", (state=\'RELEASED\' AND respond_by<=now()) AS expired`;
+const adminFields=fields+',revision_reason AS "revisionReason",(generated_snapshot IS NOT NULL) AS generated,(SELECT name FROM admin_users WHERE id=applicant_offers.created_by) AS "preparedBy",(SELECT name FROM admin_users WHERE id=applicant_offers.released_by) AS "issuedBy"';
 const conflict=(code:string,message:string)=>new RecruitmentError(409,code,message);
 async function staff(db:Queryable,a:Staff){
  if(!(await db.query("SELECT 1 FROM admin_users WHERE id=$1 AND lower(email)=lower($2) AND is_active AND role IN ('SUPER_ADMIN','HR_MANAGER','RECRUITER') FOR SHARE",[a.id,a.email])).rows.length)throw new RecruitmentError(403,'ADMIN_REQUIRED','An active recruitment administrator is required.');
@@ -30,13 +35,16 @@ async function lockSelection(db:Queryable,id:string,owner?:string){
 async function latest(db:Queryable,id:string,visibleOnly=false):Promise<Offer|null>{
  return (await db.query<Offer>('SELECT '+fields+' FROM applicant_offers WHERE application_id=$1'+(visibleOnly?" AND released_at IS NOT NULL":"")+' ORDER BY version DESC LIMIT 1',[id])).rows[0]??null;
 }
-export const currentOffer=(db:Queryable,id:string,admin:boolean)=>latest(db,id,!admin);
+export const currentOffer=async(db:Queryable,id:string,admin:boolean)=>admin?((await db.query('SELECT '+adminFields+' FROM applicant_offers WHERE application_id=$1 ORDER BY version DESC LIMIT 1',[id])).rows[0]??null):latest(db,id,true);
 function dateValid(input:{respondBy:string;joiningDate:string}){
  if(new Date(input.respondBy).getTime()<=Date.now())throw new RecruitmentError(400,'OFFER_DEADLINE','Choose a future response deadline.');
  if(input.joiningDate<new Date(new Date(input.respondBy).getTime()+19800000).toISOString().slice(0,10))throw new RecruitmentError(400,'OFFER_JOINING_DATE','Joining date must not precede the response deadline.');
 }
 async function event(db:Queryable,applicationId:string,offerId:string,kind:string,message:string,mail:boolean){
  await db.query('INSERT INTO applicant_recruitment_events(id,application_id,offer_id,kind,message,email_status) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),applicationId,offerId,kind,message,mail?'PENDING':'NOT_APPLICABLE']);
+}
+async function auditOffer(db:Queryable,actor:Staff,id:string,action:string,title:string,details:string){
+ await db.query("INSERT INTO audit_logs(id,category,action,actor_id,actor_name,actor_role,target_type,target_id,target_title,details) SELECT $1,'OFFER',$2,id,name,role,'OFFER',$3,$4,$5 FROM admin_users WHERE id=$6",[randomUUID(),action,id,title,details,actor.id]);
 }
 async function stopOldMail(db:Queryable,id:string){
  await db.query("UPDATE applicant_recruitment_events SET email_status='NOT_APPLICABLE' WHERE offer_id=$1 AND kind='OFFER_RELEASED' AND email_status IN ('PENDING','FAILED')",[id]);
@@ -52,8 +60,29 @@ export function createOffer(applicationId:string,input:OfferInput,actor:Staff){
   const old=await latest(db,applicationId);
   if(old&&['DRAFT','RELEASED','ACCEPTED'].includes(old.state))throw conflict('OFFER_EXISTS','Withdraw the current draft or outstanding offer before preparing another. An accepted offer cannot be overwritten.');
   const version=(old?.version??0)+1;
+  if(old&&!input.revisionReason?.trim())throw new RecruitmentError(400,'REVISION_REASON_REQUIRED','Enter a reason for the new offer version.');
   if(version>10)throw conflict('OFFER_VERSION_LIMIT','Maximum 10 offer versions per application.');
-  await db.query("INSERT INTO applicant_offers(id,application_id,version,designation,joining_date,respond_by,annual_ctc,file_name,size_bytes,content,state,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DRAFT',$11)",[input.requestId,applicationId,version,input.designation,input.joiningDate,input.respondBy,input.annualCtc,input.fileName,doc.content.length,doc.content,actor.id]);
+  await db.query("INSERT INTO applicant_offers(id,application_id,version,designation,joining_date,respond_by,annual_ctc,file_name,size_bytes,content,state,created_by,revision_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DRAFT',$11,$12)",[input.requestId,applicationId,version,input.designation,input.joiningDate,input.respondBy,input.annualCtc,input.fileName,doc.content.length,doc.content,actor.id,input.revisionReason||null]);
+  await auditOffer(db,actor,input.requestId,'OFFER_DRAFT_CREATED',input.designation,'Version '+version+' uploaded as private draft');
+ });
+}
+export function createGeneratedOffer(applicationId:string,input:z.infer<typeof generatedOfferInput>,actor:Staff){
+ return transaction(async db=>{
+  await staff(db,actor);await lockSelection(db,applicationId);
+  if((await db.query('SELECT id FROM applicant_offers WHERE application_id=$1 AND id=$2',[applicationId,input.requestId])).rows.length)return;
+  dateValid(input);const old=await latest(db,applicationId);
+  if(old&&['DRAFT','RELEASED','ACCEPTED'].includes(old.state))throw conflict('OFFER_EXISTS','Withdraw an outstanding offer before creating another version. Accepted offers cannot be overwritten.');
+  const version=(old?.version??0)+1;
+  if(version>10)throw conflict('OFFER_VERSION_LIMIT','Maximum 10 offer versions per application.');
+  if(old&&!input.revisionReason?.trim())throw new RecruitmentError(400,'REVISION_REASON_REQUIRED','Enter a reason for the revision.');
+  const row=(await db.query("SELECT reference,job_title,profile_snapshot->>'fullName' AS name FROM applicant_applications WHERE id=$1",[applicationId])).rows[0];
+  const brand=(await db.query('SELECT data FROM site_company WHERE id=1')).rows[0]?.data;
+  if(!brand?.address?.full||!brand?.email||!row?.name)throw new RecruitmentError(409,'OFFER_TEMPLATE_UNAVAILABLE','Confirm applicant identity and company content before preparing the offer.');
+  const snapshot:OfferSnapshot={templateVersion:1,company:{name:brand.name,address:brand.address.full,email:brand.email},applicantName:row.name,applicationReference:row.reference,jobTitle:row.job_title,designation:input.designation,joiningDate:input.joiningDate,respondBy:input.respondBy,terms:input.terms};
+  const bytes=await makeOfferPdf(snapshot,input.requestId,version);
+  const fileName=offerReference(input.requestId)+'.pdf';
+  await db.query("INSERT INTO applicant_offers(id,application_id,version,designation,joining_date,respond_by,annual_ctc,file_name,size_bytes,content,state,created_by,generated_snapshot,revision_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DRAFT',$11,$12,$13)",[input.requestId,applicationId,version,input.designation,input.joiningDate,input.respondBy,input.terms.compensationBasis==='ANNUAL_CTC'?input.terms.compensationAmount:null,fileName,bytes.length,bytes,actor.id,JSON.stringify(snapshot),input.revisionReason||null]);
+  await auditOffer(db,actor,input.requestId,'OFFER_DRAFT_CREATED',input.designation,'Version '+version+' generated as private draft');
  });
 }
 export function releaseOffer(applicationId:string,offerId:string,actor:Staff){
@@ -64,7 +93,10 @@ export function releaseOffer(applicationId:string,offerId:string,actor:Staff){
   if(offer.state==='RELEASED')return;
   if(offer.state!=='DRAFT')throw conflict('OFFER_STATE','Only a draft offer can be released.');
   dateValid(offer);
-  await db.query("UPDATE applicant_offers SET state='RELEASED',released_at=now(),released_by=$2 WHERE id=$1",[offerId,actor.id]);
+  const saved=(await db.query('SELECT generated_snapshot FROM applicant_offers WHERE id=$1',[offerId])).rows[0]?.generated_snapshot as OfferSnapshot|null;
+  if(saved){const issuedAt=new Date().toISOString();const bytes=await makeOfferPdf(saved,offerId,offer.version,issuedAt);await db.query("UPDATE applicant_offers SET state='RELEASED',released_at=$3,released_by=$2,content=$4,size_bytes=$5 WHERE id=$1",[offerId,actor.id,issuedAt,bytes,bytes.length]);}
+  else await db.query("UPDATE applicant_offers SET state='RELEASED',released_at=now(),released_by=$2 WHERE id=$1",[offerId,actor.id]);
+  await auditOffer(db,actor,offerId,'OFFER_ISSUED',offer.designation,'Version '+offer.version+' issued');
   await event(db,applicationId,offerId,'OFFER_RELEASED','Your offer letter is available. Sign in to review the PDF and respond before the deadline.',true);
  });
 }
@@ -76,6 +108,7 @@ export function withdrawOffer(applicationId:string,offerId:string,actor:Staff){
   if(offer.state==='WITHDRAWN')return;
   if(!['DRAFT','RELEASED'].includes(offer.state))throw conflict('OFFER_STATE','Only a draft or outstanding offer can be withdrawn.');
   await db.query("UPDATE applicant_offers SET state='WITHDRAWN',withdrawn_at=now(),withdrawn_by=$2 WHERE id=$1",[offerId,actor.id]);
+  await auditOffer(db,actor,offerId,'OFFER_WITHDRAWN',offer.designation,'Version '+offer.version+' withdrawn');
   if(offer.releasedAt){await stopOldMail(db,offerId);await event(db,applicationId,offerId,'OFFER_WITHDRAWN','The recruitment team withdrew your outstanding offer. Check My Applications for updates.',true);}
  });
 }
@@ -97,7 +130,7 @@ export function respondOffer(applicationId:string,offerId:string,input:z.infer<t
 export async function listOffers(id:string,page:PageRequest,owner?:string){
  const db=getDatabasePool();
  if(!(await db.query('SELECT 1 FROM applicant_applications WHERE id=$1'+(owner?' AND applicant_id=$2':''),owner?[id,owner]:[id])).rows.length)throw notFound('Application');
- return collectPage<Offer>(db,page,{from:'applicant_offers',where:'application_id=$1'+(owner?' AND released_at IS NOT NULL':''),select:fields,values:[id],sort:'created_at DESC,id ASC',sortColumn:'createdAt'});
+ return collectPage<Offer>(db,page,{from:'applicant_offers',where:'application_id=$1'+(owner?' AND released_at IS NOT NULL':''),select:owner?fields:adminFields,values:[id],sort:'created_at DESC,id ASC',sortColumn:'createdAt'});
 }
 export async function downloadOffer(applicationId:string,offerId:string,owner?:string):Promise<PrivateFile>{
  const db=getDatabasePool();

@@ -135,6 +135,8 @@ CREATE TABLE IF NOT EXISTS applicant_offers (
   response_note varchar(1000),
   UNIQUE(application_id,version)
 );
+ALTER TABLE applicant_offers ADD COLUMN IF NOT EXISTS generated_snapshot jsonb;
+ALTER TABLE applicant_offers ADD COLUMN IF NOT EXISTS revision_reason varchar(500);
 CREATE UNIQUE INDEX IF NOT EXISTS applicant_offers_current_idx ON applicant_offers(application_id) WHERE state IN ('DRAFT','RELEASED','ACCEPTED');
 ALTER TABLE applicant_recruitment_events ADD COLUMN IF NOT EXISTS offer_id uuid REFERENCES applicant_offers(id) ON DELETE RESTRICT;
 CREATE TABLE IF NOT EXISTS applicant_onboarding (

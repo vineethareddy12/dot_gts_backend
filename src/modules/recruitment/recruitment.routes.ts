@@ -1,7 +1,7 @@
 import { listApplicants,applicantDetail,applicantApplications,setApplicantStatus,overview } from './recruitment.directory';
 import { ownOfferDirectory } from './recruitment.offers';
 import { onboardingInviteInput,onboardingSubmitInput,inviteOnboarding,cancelOnboarding,submitOnboarding } from './recruitment.onboarding';
-import { offerInput,offerDecision,createOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
+import { offerInput,generatedOfferInput,offerDecision,createOffer,createGeneratedOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
 import { scheduleInput,bulkInput,responseInput,resultInput,finalInput,scheduleInterview,scheduleBulk,respondInterview,cancelInterview,recordResult,finalSelection,sendEventEmail,pageRecruitmentEvents,pageInterviewHistory } from './recruitment.interviews';
 import { jobPipeline, pipelineInput, saveJobPipeline, startApplicationPipeline } from './recruitment.pipeline';
 import { Router, type Request, type Response } from 'express';
@@ -253,6 +253,7 @@ adminRecruitmentRoutes.post('/:id/offers',adminHandler(async(req,res,actor)=>{
  await createOffer(app,body(req.body,offerInput,'Check the role, joining date, response deadline, salary and PDF.'),actor);
  res.status(201).json({success:true,data:await getAdminApplication(app)});
 }));
+adminRecruitmentRoutes.post('/:id/offers/generate',adminHandler(async(req,res,actor)=>{const app=id(req,'id','Application');await createGeneratedOffer(app,body(req.body,generatedOfferInput,'Check all mandatory template details, compensation, terms and signatory.'),actor);res.status(201).json({success:true,data:await getAdminApplication(app)});}));
 adminRecruitmentRoutes.get('/:id/offers/:offerId/download',adminHandler(async(req,res)=>{
  download(res,await downloadOffer(id(req,'id','Application'),id(req,'offerId','Offer')));
 }));

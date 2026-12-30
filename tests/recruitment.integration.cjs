@@ -354,9 +354,14 @@ async function run() {
     assert.ok(historyPage.value.data.some(e=>e.feedback==='Private fixture feedback'));
 
 
+    const {siteSchema,seedSite}=require('../src/modules/site/site.table.ts');
+    const legacyContactSchema=fs.readFileSync('database/schema.sql','utf8').split('CREATE TABLE IF NOT EXISTS contact_enquiries (')[1].split(');')[0];
+    await db.exec('CREATE TABLE IF NOT EXISTS contact_enquiries ('+legacyContactSchema+');');
+    await db.exec("INSERT INTO contact_enquiries(id,enquiry_number,name,email,subject,message,status) VALUES('legacy-enquiry','LEGACY-001','QA Legacy','legacy@example.test','QA old record','Legacy record retained','CLOSED')");
+    await db.exec(siteSchema);await db.exec(siteSchema);await seedSite(pool);await seedSite(pool);
     // Offer letter lifecycle on the selected fictional application; no mail provider calls.
     const offerPath=adminPath+'/offers', ownOfferPath='/applicant/applications/'+application.id+'/offers';
-    const offerPayload=(id)=>({requestId:id,designation:'QA Engineer',joiningDate:new Date(Date.now()+86400000*10).toISOString().slice(0,10),respondBy:new Date(Date.now()+86400000).toISOString(),annualCtc:450000,fileName:'qa-offer.pdf',contentBase64:pdf});
+    const offerPayload=(id)=>({requestId:id,designation:'QA Engineer',joiningDate:new Date(Date.now()+86400000*10).toISOString().slice(0,10),respondBy:new Date(Date.now()+86400000).toISOString(),annualCtc:450000,fileName:'qa-offer.pdf',contentBase64:pdf,revisionReason:'QA version change'});
     const offer1=randomUUID(),offer2=randomUUID(),offer3=randomUUID();
     const createOffer=(id,expected=201,path=offerPath,override={})=>call(path,expected,{admin:true,method:'POST',body:{...offerPayload(id),...override}});
     const actionOffer=(id,action,expected=200)=>call(offerPath+'/'+id+'/'+action,expected,{admin:true,method:'POST',body:{}});
@@ -391,7 +396,20 @@ async function run() {
     await createOffer(offer2);await actionOffer(offer2,'release');
     await pool.query("UPDATE applicant_offers SET respond_by=now()-interval '1 minute' WHERE id=$1",[offer2]);
     await respondOffer(offer2,'ACCEPT',409);await actionOffer(offer2,'withdraw');
-    await createOffer(offer3);await actionOffer(offer3,'release');
+    const genBody={requestId:offer3,designation:'QA Engineer',joiningDate:offerPayload(offer3).joiningDate,respondBy:offerPayload(offer3).respondBy,revisionReason:'QA generated offer revision',terms:{department:'Software Engineering',employmentType:'Full-Time',compensationBasis:'ANNUAL_CTC',compensationAmount:450000,location:'Hyderabad',workMode:'Hybrid',probation:'3 months',terms:'Fictional QA fixture. Not a real employment offer.',signatoryName:'QA Signatory',signatoryDesignation:'HR Manager',applicantAddress:''}};
+    await call(offerPath+'/generate',400,{admin:true,method:'POST',body:{...genBody,revisionReason:''}});
+    const generated=await call(offerPath+'/generate',201,{admin:true,method:'POST',body:genBody});
+    assert.equal(generated.value.data.offer.generated,true);assert.equal(generated.value.data.offer.revisionReason,'QA generated offer revision');
+    const preview=(await call(offerPath+'/'+offer3+'/download',200,{admin:true,binary:true})).value;assert.ok(preview.subarray(0,4).toString()==='%PDF');
+    await call(ownOfferPath+'/'+offer3+'/download',404,{cookie:a.cookie});
+    await actionOffer(offer3,'release');
+    const issuedPdf=(await call(ownOfferPath+'/'+offer3+'/download',200,{cookie:a.cookie,binary:true})).value;assert.ok(issuedPdf.subarray(0,4).toString()==='%PDF');assert.notDeepEqual(preview,issuedPdf);
+    const brandBefore=(await pool.query('SELECT data FROM site_company WHERE id=1')).rows[0].data;
+    await pool.query("UPDATE site_company SET data=jsonb_set(data,'{email}',to_jsonb('qa-change@example.test'::text)) WHERE id=1");
+    const downloadedAgain=(await call(ownOfferPath+'/'+offer3+'/download',200,{cookie:a.cookie,binary:true})).value;assert.deepEqual(issuedPdf,downloadedAgain);
+    await pool.query('UPDATE site_company SET data=$1::jsonb WHERE id=1',[JSON.stringify(brandBefore)]);
+    assert.ok(!('revisionReason' in (await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data.offer));
+    fs.writeFileSync('/tmp/gts-template-preview.pdf',preview);fs.writeFileSync('/tmp/gts-template-issuedPdf.pdf',issuedPdf);
     await respondOffer(offer3,'DECLINE');await respondOffer(offer3,'DECLINE');
     await respondOffer(offer3,'ACCEPT',409);
     const offer4=randomUUID();await createOffer(offer4);await actionOffer(offer4,'release');
@@ -507,11 +525,7 @@ async function run() {
     await call('/admin/applicants?pageSize=11',400,{admin:true});
     console.log('PASS: applicant directory, same-job/stage filtering, account deactivation and session revocation, active re-login, audit, applicant-only offers and real recruitment metrics.');
     // Company content, services and contact enquiry persistence: isolated DB only.
-    const {siteSchema,seedSite}=require('../src/modules/site/site.table.ts');
-    const legacyContactSchema=fs.readFileSync('database/schema.sql','utf8').split('CREATE TABLE IF NOT EXISTS contact_enquiries (')[1].split(');')[0];
-    await db.exec('CREATE TABLE IF NOT EXISTS contact_enquiries ('+legacyContactSchema+');');
-    await db.exec("INSERT INTO contact_enquiries(id,enquiry_number,name,email,subject,message,status) VALUES('legacy-enquiry','LEGACY-001','QA Legacy','legacy@example.test','QA old record','Legacy record retained','CLOSED')");
-    await db.exec(siteSchema);await db.exec(siteSchema);await seedSite(pool);await seedSite(pool);
+    await db.exec(siteSchema);await seedSite(pool);await seedSite(pool);
     const publicCompany=await call('/public/company',200);assert.equal(publicCompany.value.data.name,'GTSInfo');
     const catalog=await call('/public/services?page=1&pageSize=10',200);assert.equal(catalog.value.pagination.total,6);
     await call('/admin/content/company',403,{admin:true});await call('/admin/enquiries',401);
@@ -545,6 +559,7 @@ async function run() {
     await call('/public/contact',201,{method:'POST',body:enquiry});await call('/public/contact',409,{method:'POST',body:{...enquiry,subject:'Changed'}});
     assert.equal((await call('/admin/enquiries?search=QA%20enquiry%20only',200,{admin:true})).value.pagination.total,1);
     const ce=(await call('/admin/enquiries/'+c1.value.reference,200,{admin:true})).value.data;
+    assert.equal((await call('/admin/enquiries?search='+ce.id,200,{admin:true})).value.pagination.total,1);
     const progressed=(await call('/admin/enquiries/'+ce.id+'/status',200,{admin:true,method:'PATCH',body:{version:ce.version,status:'IN_PROGRESS',remarks:'Internal QA note'}})).value.data;
     await call('/admin/enquiries/'+ce.id+'/status',409,{admin:true,method:'PATCH',body:{version:ce.version,status:'RESOLVED',remarks:''}});
     await call('/admin/enquiries/'+ce.id+'/status',200,{admin:true,method:'PATCH',body:{version:progressed.version,status:'RESOLVED',remarks:'QA closed'}});
