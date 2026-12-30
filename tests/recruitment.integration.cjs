@@ -276,6 +276,81 @@ async function run() {
     assert.equal(immutableExperienced.profile.noticePeriodDays,30);
     assert.equal(immutableExperienced.profile.expectedSalaryAnnual,600000);
 
+    // Provider outcomes without contacting actual mail services.
+    const {deliverRecruitmentEmail}=require('../src/modules/recruitment/recruitment.interviews.ts');
+    const mailFixture={key:'fixture',senderEmail:'sender@example.test',senderName:'Fixture',email:'candidate@example.test',jobTitle:'QA',reference:'TEST',message:'Portal update',origin:'https://example.test'};
+    const mailAccepted=await deliverRecruitmentEmail(mailFixture,async(url,opts)=>{
+      assert.equal(url,'https://api.brevo.com/v3/smtp/email');
+      const data=JSON.parse(opts.body);assert.deepEqual(data.to,[{email:mailFixture.email}]);assert.ok(data.textContent.includes('/applicant/dashboard/applications'));return new Response(JSON.stringify({messageId:'fixture-message'}),{status:201});
+    });
+    assert.equal(mailAccepted.status,'ACCEPTED');
+    assert.equal((await deliverRecruitmentEmail(mailFixture,async()=>new Response(null,{status:400}))).status,'FAILED');
+    assert.equal((await deliverRecruitmentEmail(mailFixture,async()=>{throw Error('Network failure')})).status,'UNKNOWN');
+    // Schedule, reschedule, candidate responses, results and final selection.
+    const interview=(requestId,roundPosition,offset=60,replacesId=null)=>({requestId,roundPosition,replacesId,scheduledAt:new Date(Date.now()+offset*60000).toISOString(),durationMinutes:30,timezone:'Asia/Kolkata',mode:'ONLINE',location:'https://example.test/interview',interviewer:'QA Panel',instructions:'Join five minutes early.'});
+    const schedulePath=adminPath+'/interviews';
+    const firstInterviewId=randomUUID(),firstSchedule=interview(firstInterviewId,1);
+    await call(schedulePath,400,{admin:true,method:'POST',body:{...firstSchedule,location:'javascript:bad'}});
+    await call(schedulePath,409,{admin:true,method:'POST',body:{...firstSchedule,roundPosition:2}});
+    const scheduled=await call(schedulePath,200,{admin:true,method:'POST',body:firstSchedule});
+    assert.equal(scheduled.value.data.pipeline.rounds[0].appointment.id,firstInterviewId);
+    assert.equal(scheduled.value.data.pipeline.rounds[0].status,'SCHEDULED');
+    const repeatedSchedule=await call(schedulePath,200,{admin:true,method:'POST',body:firstSchedule});
+    assert.equal(repeatedSchedule.value.data.interviewHistory.length,1);
+    const candidatePath='/applicant/applications/'+application.id+'/interviews/';
+    await call(candidatePath+firstInterviewId+'/respond',404,{cookie:b.cookie,method:'POST',body:{action:'ACCEPT'}});
+    const accepted=await call(candidatePath+firstInterviewId+'/respond',200,{cookie:a.cookie,method:'POST',body:{action:'ACCEPT'}});
+    assert.equal(accepted.value.data.pipeline.rounds[0].status,'ACCEPTED');
+    await call(candidatePath+firstInterviewId+'/respond',200,{cookie:a.cookie,method:'POST',body:{action:'REQUEST_RESCHEDULE',note:'Another time please'}});
+    const replacementId=randomUUID();
+    const replacement=await call(schedulePath,200,{admin:true,method:'POST',body:interview(replacementId,1,150,firstInterviewId)});
+    assert.equal(replacement.value.data.pipeline.rounds[0].appointment.id,replacementId);
+    assert.equal(replacement.value.data.interviewHistory.find(i=>i.id===firstInterviewId).state,'SUPERSEDED');
+    await call(candidatePath+firstInterviewId+'/respond',409,{cookie:a.cookie,method:'POST',body:{action:'ACCEPT'}});
+    const eventId=replacement.value.data.recruitmentEvents.find(e=>e.kind==='INTERVIEW_RESCHEDULED').id;
+    await call(adminPath+'/recruitment-events/'+eventId+'/email',503,{admin:true,method:'POST',body:{}});
+    await call(schedulePath+'/'+replacementId+'/result',409,{admin:true,method:'POST',body:{result:'PASSED',feedback:'Private review'}});
+    // Bulk schedules the second candidate's distinct individual slot and is idempotent.
+    const bulkId=randomUUID(),bulkSchedule=interview(bulkId,1,260);
+    const bulkPath='/admin/applications/jobs/'+open+'/interviews/bulk';
+    await call(bulkPath,409,{admin:true,method:'POST',body:{items:[{applicationId:experiencedApplication.id,schedule:bulkSchedule}]}});
+    await call(bulkPath,200,{admin:true,method:'POST',body:{items:[{applicationId:later.id,schedule:bulkSchedule}]}});
+    await call(bulkPath,200,{admin:true,method:'POST',body:{items:[{applicationId:later.id,schedule:bulkSchedule}]}});
+    const candidateB=(await call('/applicant/applications/'+later.id,200,{cookie:b.cookie})).value.data;
+    assert.equal(candidateB.pipeline.rounds[0].appointment.id,bulkId);
+    await call(otherAppPath+'/interviews',409,{admin:true,method:'POST',body:{...interview(randomUUID(),1,260),scheduledAt:bulkSchedule.scheduledAt}});
+    await call(laterPath+'/interviews/'+bulkId+'/cancel',200,{admin:true,method:'POST',body:{}});
+    assert.equal((await call(laterPath,200,{admin:true})).value.data.pipeline.rounds[0].appointment.state,'CANCELLED');
+    // Use the disposable database to simulate elapsed interview time.
+    await call(candidatePath+replacementId+'/respond',200,{cookie:a.cookie,method:'POST',body:{action:'ACCEPT'}});
+    await pool.query("UPDATE applicant_interviews SET scheduled_at=now()-interval '1 hour' WHERE id=$1",[replacementId]);
+    const passed=await call(schedulePath+'/'+replacementId+'/result',200,{admin:true,method:'POST',body:{result:'PASSED',feedback:'Private fixture feedback'}});
+    assert.equal(passed.value.data.pipeline.currentRound,2);
+    assert.equal(passed.value.data.pipeline.rounds[0].status,'PASSED');
+    assert.equal(passed.value.data.pipeline.rounds[1].status,'READY_TO_SCHEDULE');
+    await call(adminPath+'/final-selection',409,{admin:true,method:'POST',body:{outcome:'SELECTED'}});
+    const secondId=randomUUID();
+    await call(schedulePath,200,{admin:true,method:'POST',body:interview(secondId,2,300)});
+    await pool.query("UPDATE applicant_interviews SET scheduled_at=now()-interval '1 hour' WHERE id=$1",[secondId]);
+    const allPassed=await call(schedulePath+'/'+secondId+'/result',200,{admin:true,method:'POST',body:{result:'PASSED',feedback:'Private round 2 feedback'}});
+    assert.equal(allPassed.value.data.pipeline.outcome,'AWAITING_FINAL_SELECTION');
+    const selected=await call(adminPath+'/final-selection',200,{admin:true,method:'POST',body:{outcome:'SELECTED'}});
+    assert.equal(selected.value.data.pipeline.outcome,'SELECTED');
+    const ownSelected=(await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data;
+    assert.equal(ownSelected.pipeline.outcome,'SELECTED');
+    assert.ok(!JSON.stringify(ownSelected).includes('Private fixture feedback'));
+    assert.ok(!('interviewHistory' in ownSelected)&&ownSelected.recruitmentEvents.every(e=>!('emailStatus' in e)));
+    const userUpdates=await call('/applicant/applications/'+application.id+'/recruitment-events?page=1&pageSize=10',200,{cookie:a.cookie});
+    assert.ok(userUpdates.value.data.every(e=>!('emailStatus' in e)));
+    assert.equal(userUpdates.value.pagination.pageSize,10);
+    await call('/applicant/applications/'+application.id+'/recruitment-events',404,{cookie:b.cookie});
+    await call(adminPath+'/recruitment-events',401,{cookie:a.cookie});
+    const adminUpdates=await call(adminPath+'/recruitment-events?page=1&pageSize=10',200,{admin:true});
+    assert.ok(adminUpdates.value.data.some(e=>'emailStatus' in e));
+    const historyPage=await call(adminPath+'/interview-history?page=1&pageSize=10',200,{admin:true});
+    assert.ok(historyPage.value.data.some(e=>e.feedback==='Private fixture feedback'));
+
+
     // Populate bounded metadata to test server-side record cap and stable order.
     for (let i = 0; i < 18; i++) {
       await pool.query(
@@ -296,7 +371,7 @@ async function run() {
 
     await pool.query('UPDATE admin_users SET is_active=false WHERE id=$1', [adminId]);
     await call('/admin/applications', [401, 403], { admin: true });
-    console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin, job-specific versioned pipelines and independent candidate tracking.');
+    console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin, job-specific versioned pipelines and independent candidate tracking, interview schedules, stale responses, bulk, private feedback and final selection.');
   } finally {
     await new Promise(resolve => server.close(resolve));
     await db.close();

@@ -1,3 +1,4 @@
+import { recruitmentEvents, reviewHistory, recordRecruitmentEvent } from './recruitment.interviews';
 import { assignPipeline, getApplicationPipeline } from './recruitment.pipeline';
 import { applicationRequirementsSchema, requiredValuePresent, type ApplicationRequirements, type DocumentKind } from './recruitment.requirements';
 import { isApplicantPhone } from '../applicant/auth/applicant.phone';
@@ -11,18 +12,23 @@ import { employmentHistoryComplete, nextStatus, type ApplicationInput, type Appl
 export interface ApplicationSummary {
   id: string; reference: string; status: ApplicationStatus; jobId: string; jobTitle: string;
   submittedAt: string; updatedAt: string;
+  interviewStage?:string|null;interviewPosition?:number|null;interviewState?:string|null;recruitmentOutcome?:string|null;
 }
-export interface AdminApplicationSummary extends ApplicationSummary { fullName: string; email: string; interviewStage?: string | null }
+export interface AdminApplicationSummary extends ApplicationSummary { fullName: string; email: string; interviewStage?: string | null; interviewPosition?:number|null; interviewState?:string|null; recruitmentOutcome?:string|null }
 type Staff = { id: string; email: string; fullName: string; role: string };
 type Filters = { jobId?: string; search?: string; status?: ApplicationStatus };
 const appFields = 'a.id, a.reference, a.status, a.job_id AS "jobId", a.job_title AS "jobTitle", ' +
   'a.submitted_at AS "submittedAt", a.updated_at AS "updatedAt"';
-const appAdminFields = appFields + ', (SELECT v.rounds->0->>\'name\' FROM applicant_recruitment_processes p JOIN job_recruitment_pipeline_versions v ON v.job_id=p.job_id AND v.version=p.pipeline_version WHERE p.application_id=a.id) AS "interviewStage", a.profile_snapshot->>\'fullName\' AS "fullName", a.profile_snapshot->>\'email\' AS email';
+const appTrackingFields = appFields + `, (SELECT v.rounds->(p.current_round-1)->>'name' FROM applicant_recruitment_processes p JOIN job_recruitment_pipeline_versions v ON v.job_id=p.job_id AND v.version=p.pipeline_version WHERE p.application_id=a.id) AS "interviewStage",
+ (SELECT p.current_round FROM applicant_recruitment_processes p WHERE p.application_id=a.id) AS "interviewPosition",
+ (SELECT p.outcome FROM applicant_recruitment_processes p WHERE p.application_id=a.id) AS "recruitmentOutcome",
+ (SELECT CASE WHEN i.state='CANCELLED' THEN 'READY_TO_SCHEDULE' ELSE COALESCE(i.result,i.state) END FROM applicant_interviews i JOIN applicant_recruitment_processes p ON p.application_id=i.application_id AND i.round_position=p.current_round WHERE p.application_id=a.id ORDER BY i.attempt DESC LIMIT 1) AS "interviewState"`;
+const appAdminFields=appTrackingFields+`, a.profile_snapshot->>'fullName' AS "fullName", a.profile_snapshot->>'email' AS email`;
 const newest = readPagination(1, 10);
 
 export function listOwnApplications(id: string, page: PageRequest) {
   return collectPage<ApplicationSummary>(getDatabasePool(), page, {
-    from: 'applicant_applications a', where: 'a.applicant_id = $1', values: [id], select: appFields,
+    from: 'applicant_applications a', where: 'a.applicant_id = $1', values: [id], select: appTrackingFields,
     sort: 'a.submitted_at DESC, a.id ASC', sortColumn: 'submittedAt',
   });
 }
@@ -57,11 +63,11 @@ async function appDetails<T extends ApplicationSummary>(db: Queryable, id: strin
   const scope = applicantId ? ' AND a.applicant_id = $2' : '';
   const values = applicantId ? [id, applicantId] : [id];
   const result = await db.query<T & { profile: ApplicantProfile; requirements: ApplicationRequirements }>(
-    'SELECT ' + (applicantId ? appFields : appAdminFields) + ', a.profile_snapshot AS profile, a.requirements_snapshot AS requirements ' +
+    'SELECT ' + (applicantId ? appTrackingFields : appAdminFields) + ', a.profile_snapshot AS profile, a.requirements_snapshot AS requirements ' +
     'FROM applicant_applications a WHERE a.id = $1' + scope, values,
   );
   if (!result.rows[0]) throw notFound('Application');
-  return { ...result.rows[0], documents: await applicationDocs(db, id), pipeline: await getApplicationPipeline(db,id) };
+  return { ...result.rows[0], documents: await applicationDocs(db, id), pipeline: await getApplicationPipeline(db,id), recruitmentEvents:await recruitmentEvents(db,id,!applicantId) };
 }
 
 export const getOwnApplication = (id: string, applicantId: string) =>
@@ -120,6 +126,7 @@ export function applyForJob(applicantId: string, input: ApplicationInput) {
       "INSERT INTO applicant_application_history (id, application_id, to_status) VALUES ($1, $2, 'SUBMITTED')",
       [randomUUID(), id],
     );
+    await recordRecruitmentEvent(client,id,null,'APPLICATION_SUBMITTED','Your job application has been received. Track its progress in My Applications.');
     return appDetails<ApplicationSummary>(client, id, applicantId);
   });
 }
@@ -159,7 +166,7 @@ async function adminDetails(db: Queryable, id: string) {
   const notes = await pageTimeline<ReviewNote>(db, id, newest, 'applicant_application_notes', noteFields);
   const history = await pageTimeline<ReviewHistory>(db, id, newest, 'applicant_application_history', historyFields);
   return {
-    ...app, notes: notes.data, history: history.data, nextStatuses: nextStatus[app.status],
+    ...app, notes: notes.data, history: history.data, nextStatuses: nextStatus[app.status], interviewHistory:await reviewHistory(db,id),
     notesPagination: notes.pagination, historyPagination: history.pagination,
   };
 }
@@ -190,6 +197,7 @@ export function updateStatus(id: string, status: ApplicationStatus, actor: Staff
       `INSERT INTO applicant_application_history (id, application_id, from_status, to_status, actor_id, actor_name)
        VALUES ($1, $2, $3, $4, $5, $6)`, [randomUUID(), id, row.status, status, actor.id, actor.fullName],
     );
+    await recordRecruitmentEvent(client,id,null,'APPLICATION_'+status,status==='UNDER_REVIEW'?'Your application is under review.':status==='SHORTLISTED'?'You have been shortlisted. Your interview details will appear in My Applications.':'You were not selected for this role.');
     if(status==='SHORTLISTED')await assignPipeline(client,id,row.job_id,actor.id,false);
     return adminDetails(client, id);
   });

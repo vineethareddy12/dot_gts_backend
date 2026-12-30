@@ -1,3 +1,4 @@
+import { appointmentFields, type Appointment } from './recruitment.interviews';
 import { z } from 'zod';
 import { getDatabasePool } from '../../database/connection';
 import { notFound, RecruitmentError, transaction, type Queryable } from './recruitment.shared';
@@ -12,7 +13,7 @@ export const pipelineInput = z.object({
 export type PipelineInput = z.infer<typeof pipelineInput>;
 export type RoundTemplate = z.infer<typeof roundTemplate>;
 export type PipelineTemplate = {version:number;rounds:RoundTemplate[];createdAt:string|null};
-export type ApplicationPipeline = {version:number;startedAt:string;rounds:Array<RoundTemplate & {position:number;status:'READY_TO_SCHEDULE'|'UPCOMING'}>};
+export type ApplicationPipeline = {version:number;startedAt:string;outcome:string;currentRound:number;rounds:Array<RoundTemplate & {position:number;status:string;appointment:Appointment|null}>};
 type Staff = {id:string;email:string;role:string};
 async function assertStaff(db:Queryable,actor:Staff) {
   const result=await db.query("SELECT 1 FROM admin_users WHERE id=$1 AND lower(email)=lower($2) AND is_active AND role IN ('SUPER_ADMIN','HR_MANAGER','RECRUITER') FOR SHARE",[actor.id,actor.email]);
@@ -29,7 +30,8 @@ export async function jobPipeline(jobId:string) {
   const current=await latest(db,jobId);
   const counts=await db.query<{status:string;total:string}>('SELECT status,count(*)::text AS total FROM applicant_applications WHERE job_id=$1 GROUP BY status',[jobId]);
   const started=await db.query<{total:string}>('SELECT count(*)::text AS total FROM applicant_recruitment_processes WHERE job_id=$1',[jobId]);
-  return {...job.rows[0],...current,counts:Object.fromEntries(counts.rows.map(r=>[r.status,Number(r.total)])),interviewProcesses:Number(started.rows[0].total)};
+  const recruitmentCounts=await db.query<{outcome:string;total:string}>('SELECT outcome,count(*)::text AS total FROM applicant_recruitment_processes WHERE job_id=$1 GROUP BY outcome',[jobId]);
+  return {...job.rows[0],...current,recruitmentCounts:Object.fromEntries(recruitmentCounts.rows.map(r=>[r.outcome,Number(r.total)])),counts:Object.fromEntries(counts.rows.map(r=>[r.status,Number(r.total)])),interviewProcesses:Number(started.rows[0].total)};
 }
 export async function saveJobPipeline(jobId:string,input:PipelineInput,actor:Staff){
   await transaction(async db=>{
@@ -45,10 +47,16 @@ export async function saveJobPipeline(jobId:string,input:PipelineInput,actor:Sta
   return jobPipeline(jobId);
 }
 export async function getApplicationPipeline(db:Queryable,applicationId:string):Promise<ApplicationPipeline|null>{
-  const r=await db.query<{version:number;rounds:RoundTemplate[];startedAt:string}>(`SELECT p.pipeline_version AS version,v.rounds,p.started_at AS "startedAt"
+  const r=await db.query<{version:number;rounds:RoundTemplate[];startedAt:string;currentRound:number;outcome:string}>(`SELECT p.pipeline_version AS version,v.rounds,p.started_at AS "startedAt",p.current_round AS "currentRound",p.outcome
      FROM applicant_recruitment_processes p JOIN job_recruitment_pipeline_versions v ON v.job_id=p.job_id AND v.version=p.pipeline_version WHERE p.application_id=$1`,[applicationId]);
   const row=r.rows[0]; if(!row)return null;
-  return {version:row.version,startedAt:row.startedAt,rounds:row.rounds.map((round,i)=>({...round,position:i+1,status:i===0?'READY_TO_SCHEDULE':'UPCOMING'}))};
+  const appointments=(await db.query<Appointment>('SELECT DISTINCT ON (round_position) '+appointmentFields+' FROM applicant_interviews WHERE application_id=$1 ORDER BY round_position,attempt DESC',[applicationId])).rows;
+  const roundMap=new Map(appointments.map(a=>[a.roundPosition,a]));
+  return {version:row.version,startedAt:row.startedAt,outcome:row.outcome,currentRound:row.currentRound,rounds:row.rounds.map((round,i)=>{
+    const position=i+1,appointment=roundMap.get(position)??null;
+    const status=row.outcome==='NOT_SELECTED'&&position>row.currentRound?'SKIPPED':appointment?.result??(appointment?.state==='CANCELLED'?'READY_TO_SCHEDULE':appointment?.state)??(position===row.currentRound&&row.outcome==='IN_PROGRESS'?'READY_TO_SCHEDULE':'UPCOMING');
+    return {...round,position,status,appointment};
+  })};
 }
 // Caller must hold application row lock. A configuration change never changes an assigned version.
 export async function assignPipeline(db:Queryable,applicationId:string,jobId:string,actorId:string,required:boolean){

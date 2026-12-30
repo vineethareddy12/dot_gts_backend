@@ -75,6 +75,44 @@ CREATE TABLE IF NOT EXISTS applicant_recruitment_processes (
   FOREIGN KEY (job_id,pipeline_version) REFERENCES job_recruitment_pipeline_versions(job_id,version) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS applicant_recruitment_processes_job_idx ON applicant_recruitment_processes(job_id);
+ALTER TABLE applicant_recruitment_processes ADD COLUMN IF NOT EXISTS current_round smallint NOT NULL DEFAULT 1 CHECK(current_round BETWEEN 1 AND 12);
+ALTER TABLE applicant_recruitment_processes ADD COLUMN IF NOT EXISTS outcome text NOT NULL DEFAULT 'IN_PROGRESS' CHECK(outcome IN ('IN_PROGRESS','AWAITING_FINAL_SELECTION','SELECTED','NOT_SELECTED'));
+CREATE TABLE IF NOT EXISTS applicant_interviews (
+  id uuid PRIMARY KEY,
+  application_id uuid NOT NULL REFERENCES applicant_recruitment_processes(application_id) ON DELETE RESTRICT,
+  round_position smallint NOT NULL CHECK(round_position BETWEEN 1 AND 12),
+  attempt smallint NOT NULL CHECK(attempt BETWEEN 1 AND 20),
+  scheduled_at timestamptz NOT NULL,
+  duration_minutes smallint NOT NULL CHECK(duration_minutes BETWEEN 5 AND 240),
+  timezone varchar(80) NOT NULL,
+  mode text NOT NULL CHECK(mode IN ('ONLINE','IN_PERSON','TELEPHONE')),
+  location varchar(500) NOT NULL,
+  interviewer varchar(200) NOT NULL,
+  instructions varchar(2000) NOT NULL DEFAULT '',
+  state text NOT NULL CHECK(state IN ('SCHEDULED','ACCEPTED','RESCHEDULE_REQUESTED','CANCELLED','SUPERSEDED','COMPLETED')),
+  result text CHECK(result IN ('PASSED','FAILED','ON_HOLD','NO_SHOW')),
+  feedback varchar(2000),
+  response_note varchar(1000),
+  created_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(application_id,round_position,attempt)
+);
+CREATE INDEX IF NOT EXISTS applicant_interviews_latest_idx ON applicant_interviews(application_id,round_position,attempt DESC);
+CREATE TABLE IF NOT EXISTS applicant_recruitment_events (
+  id uuid PRIMARY KEY,
+  application_id uuid NOT NULL REFERENCES applicant_applications(id) ON DELETE RESTRICT,
+  interview_id uuid REFERENCES applicant_interviews(id) ON DELETE RESTRICT,
+  kind varchar(40) NOT NULL,
+  message varchar(1000) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  email_status text NOT NULL DEFAULT 'PENDING' CHECK(email_status IN ('PENDING','SENDING','ACCEPTED','FAILED','UNKNOWN','NOT_APPLICABLE')),
+  email_attempts smallint NOT NULL DEFAULT 0,
+  email_message_id varchar(200),
+  emailed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS applicant_recruitment_events_recent_idx ON applicant_recruitment_events(application_id,created_at DESC,id);
+
 
 
 CREATE TABLE IF NOT EXISTS applicant_application_documents (

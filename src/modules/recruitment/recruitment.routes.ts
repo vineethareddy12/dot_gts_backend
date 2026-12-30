@@ -1,3 +1,4 @@
+import { scheduleInput,bulkInput,responseInput,resultInput,finalInput,scheduleInterview,scheduleBulk,respondInterview,cancelInterview,recordResult,finalSelection,sendEventEmail,pageRecruitmentEvents,pageInterviewHistory } from './recruitment.interviews';
 import { jobPipeline, pipelineInput, saveJobPipeline, startApplicationPipeline } from './recruitment.pipeline';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -135,6 +136,15 @@ applicantRecruitmentRoutes.get('/applications/:id', applicantHandler(async (req,
   res.json({ success: true, data: await getOwnApplication(id(req, 'id', 'Application'), identity.id) });
 }));
 
+applicantRecruitmentRoutes.get('/applications/:id/recruitment-events',applicantHandler(async(req,res,identity)=>{
+ res.json({success:true,...await pageRecruitmentEvents(id(req,'id','Application'),page(req),false,identity.id)});
+}));
+applicantRecruitmentRoutes.post('/applications/:id/interviews/:interviewId/respond',applicantHandler(async(req,res,identity)=>{
+ const applicationId=id(req,'id','Application'),interviewId=id(req,'interviewId','Interview');
+ const input=body(req.body,responseInput,'Choose acceptance or provide a reason for requesting a new time.');
+ await respondInterview(applicationId,interviewId,input,identity.id);
+ res.json({success:true,data:await getOwnApplication(applicationId,identity.id)});
+}));
 export const adminRecruitmentRoutes = Router();
 adminRecruitmentRoutes.use((_req, res, next) => { nocache(res); next(); });
 adminRecruitmentRoutes.use(authenticateAdmin, requireRoles(['SUPER_ADMIN', 'HR_MANAGER', 'RECRUITER']));
@@ -160,6 +170,42 @@ adminRecruitmentRoutes.put('/jobs/:jobId/pipeline',adminHandler(async(req,res,ac
 adminRecruitmentRoutes.post('/:id/pipeline/start',adminHandler(async(req,res,actor)=>{
   await startApplicationPipeline(id(req,'id','Application'),actor);
   res.json({success:true,data:await getAdminApplication(id(req,'id','Application'))});
+}));
+adminRecruitmentRoutes.post('/jobs/:jobId/interviews/bulk',adminHandler(async(req,res,actor)=>{
+ const jobId=body(req.params.jobId,jobIdentifier,'Invalid job.');
+ const input=body(req.body,bulkInput,'Select up to 10 candidates with distinct individual interview slots.');
+ res.json({success:true,data:await scheduleBulk(jobId,input.items,actor)});
+}));
+adminRecruitmentRoutes.get('/:id/recruitment-events',adminHandler(async(req,res)=>{
+ res.json({success:true,...await pageRecruitmentEvents(id(req,'id','Application'),page(req),true)});
+}));
+adminRecruitmentRoutes.get('/:id/interview-history',adminHandler(async(req,res)=>{
+ res.json({success:true,...await pageInterviewHistory(id(req,'id','Application'),page(req))});
+}));
+adminRecruitmentRoutes.post('/:id/interviews',adminHandler(async(req,res,actor)=>{
+ const applicationId=id(req,'id','Application');
+ await scheduleInterview(applicationId,body(req.body,scheduleInput,'Check the interview date, mode, duration and details.'),actor);
+ res.json({success:true,data:await getAdminApplication(applicationId)});
+}));
+adminRecruitmentRoutes.post('/:id/interviews/:interviewId/cancel',adminHandler(async(req,res,actor)=>{
+ const applicationId=id(req,'id','Application');
+ await cancelInterview(applicationId,id(req,'interviewId','Interview'),actor);
+ res.json({success:true,data:await getAdminApplication(applicationId)});
+}));
+adminRecruitmentRoutes.post('/:id/interviews/:interviewId/result',adminHandler(async(req,res,actor)=>{
+ const applicationId=id(req,'id','Application');
+ await recordResult(applicationId,id(req,'interviewId','Interview'),body(req.body,resultInput,'Choose an outcome and enter private interview feedback.'),actor);
+ res.json({success:true,data:await getAdminApplication(applicationId)});
+}));
+adminRecruitmentRoutes.post('/:id/final-selection',adminHandler(async(req,res,actor)=>{
+ const applicationId=id(req,'id','Application');
+ await finalSelection(applicationId,body(req.body,finalInput,'Choose final selection outcome.').outcome,actor);
+ res.json({success:true,data:await getAdminApplication(applicationId)});
+}));
+adminRecruitmentRoutes.post('/:id/recruitment-events/:eventId/email',adminHandler(async(req,res,actor)=>{
+ const applicationId=id(req,'id','Application');
+ await sendEventEmail(applicationId,id(req,'eventId','Notification'),actor);
+ res.json({success:true,data:await getAdminApplication(applicationId)});
 }));
 adminRecruitmentRoutes.get('/:id', adminHandler(async (req, res) => {
   res.json({ success: true, data: await getAdminApplication(id(req, 'id', 'Application')) });
