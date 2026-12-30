@@ -113,6 +113,32 @@ CREATE TABLE IF NOT EXISTS applicant_recruitment_events (
 );
 CREATE INDEX IF NOT EXISTS applicant_recruitment_events_recent_idx ON applicant_recruitment_events(application_id,created_at DESC,id);
 
+CREATE TABLE IF NOT EXISTS applicant_offers (
+  id uuid PRIMARY KEY,
+  application_id uuid NOT NULL REFERENCES applicant_recruitment_processes(application_id) ON DELETE RESTRICT,
+  version smallint NOT NULL CHECK(version BETWEEN 1 AND 10),
+  designation varchar(150) NOT NULL,
+  joining_date date NOT NULL,
+  respond_by timestamptz NOT NULL,
+  annual_ctc integer CHECK(annual_ctc>0 AND annual_ctc<=100000000),
+  file_name varchar(150) NOT NULL,
+  size_bytes integer NOT NULL CHECK(size_bytes BETWEEN 1 AND 3145728),
+  content bytea NOT NULL CHECK(octet_length(content)=size_bytes),
+  state text NOT NULL CHECK(state IN ('DRAFT','RELEASED','ACCEPTED','DECLINED','WITHDRAWN')),
+  created_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+  released_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+  withdrawn_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  released_at timestamptz,
+  withdrawn_at timestamptz,
+  responded_at timestamptz,
+  response_note varchar(1000),
+  UNIQUE(application_id,version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS applicant_offers_current_idx ON applicant_offers(application_id) WHERE state IN ('DRAFT','RELEASED','ACCEPTED');
+ALTER TABLE applicant_recruitment_events ADD COLUMN IF NOT EXISTS offer_id uuid REFERENCES applicant_offers(id) ON DELETE RESTRICT;
+
+
 
 
 CREATE TABLE IF NOT EXISTS applicant_application_documents (

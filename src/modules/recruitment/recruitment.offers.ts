@@ -1,0 +1,107 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { getDatabasePool } from '../../database/connection';
+import { collectPage, notFound, RecruitmentError, transaction, type Queryable } from './recruitment.shared';
+import { documentInput, readDocument, routeId } from './recruitment.validation';
+import type { PrivateFile } from './recruitment.profile';
+import type { PageRequest } from '../../shared/pagination';
+
+const nonblank=(max:number)=>z.string().trim().min(1).max(max).refine(s=>!/[\x00-\x1f\x7f]/.test(s));
+export const offerInput=documentInput.omit({kind:true}).extend({
+ requestId:routeId, designation:nonblank(150), joiningDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{const d=new Date(s+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===s;}),
+ respondBy:z.string().datetime({offset:true}), annualCtc:z.number().int().positive().max(100000000).nullable(),
+}).strict();
+export const offerDecision=z.object({action:z.enum(['ACCEPT','DECLINE']),note:z.string().trim().max(1000).default('')}).strict();
+export type OfferInput=z.infer<typeof offerInput>;
+type Staff={id:string;email:string;role:string};
+type State='DRAFT'|'RELEASED'|'ACCEPTED'|'DECLINED'|'WITHDRAWN';
+export type Offer={id:string;version:number;designation:string;joiningDate:string;respondBy:string;annualCtc:number|null;fileName:string;sizeBytes:number;state:State;createdAt:string;releasedAt:string|null;respondedAt:string|null;responseNote:string|null;expired:boolean};
+const fields='id,version,designation,joining_date::text AS "joiningDate",respond_by AS "respondBy",annual_ctc AS "annualCtc",file_name AS "fileName",size_bytes AS "sizeBytes",state,created_at AS "createdAt",released_at AS "releasedAt",responded_at AS "respondedAt",response_note AS "responseNote", (state=\'RELEASED\' AND respond_by<=now()) AS expired';
+const conflict=(code:string,message:string)=>new RecruitmentError(409,code,message);
+async function staff(db:Queryable,a:Staff){
+ if(!(await db.query("SELECT 1 FROM admin_users WHERE id=$1 AND lower(email)=lower($2) AND is_active AND role IN ('SUPER_ADMIN','HR_MANAGER','RECRUITER') FOR SHARE",[a.id,a.email])).rows.length)throw new RecruitmentError(403,'ADMIN_REQUIRED','An active recruitment administrator is required.');
+}
+async function lockSelection(db:Queryable,id:string,owner?:string){
+ const app=(await db.query('SELECT id FROM applicant_applications WHERE id=$1'+(owner?' AND applicant_id=$2':'')+' FOR UPDATE',owner?[id,owner]:[id])).rows[0];
+ if(!app)throw notFound('Application');
+ const p=(await db.query<{outcome:string}>('SELECT outcome FROM applicant_recruitment_processes WHERE application_id=$1 FOR UPDATE',[id])).rows[0];
+ if(p?.outcome!=='SELECTED')throw conflict('OFFER_NOT_ELIGIBLE','Finalize selection before releasing an offer.');
+}
+async function latest(db:Queryable,id:string,visibleOnly=false):Promise<Offer|null>{
+ return (await db.query<Offer>('SELECT '+fields+' FROM applicant_offers WHERE application_id=$1'+(visibleOnly?" AND released_at IS NOT NULL":"")+' ORDER BY version DESC LIMIT 1',[id])).rows[0]??null;
+}
+export const currentOffer=(db:Queryable,id:string,admin:boolean)=>latest(db,id,!admin);
+function dateValid(input:{respondBy:string;joiningDate:string}){
+ if(new Date(input.respondBy).getTime()<=Date.now())throw new RecruitmentError(400,'OFFER_DEADLINE','Choose a future response deadline.');
+ if(input.joiningDate<new Date(new Date(input.respondBy).getTime()+19800000).toISOString().slice(0,10))throw new RecruitmentError(400,'OFFER_JOINING_DATE','Joining date must not precede the response deadline.');
+}
+async function event(db:Queryable,applicationId:string,offerId:string,kind:string,message:string,mail:boolean){
+ await db.query('INSERT INTO applicant_recruitment_events(id,application_id,offer_id,kind,message,email_status) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),applicationId,offerId,kind,message,mail?'PENDING':'NOT_APPLICABLE']);
+}
+async function stopOldMail(db:Queryable,id:string){
+ await db.query("UPDATE applicant_recruitment_events SET email_status='NOT_APPLICABLE' WHERE offer_id=$1 AND kind='OFFER_RELEASED' AND email_status IN ('PENDING','FAILED')",[id]);
+}
+export function createOffer(applicationId:string,input:OfferInput,actor:Staff){
+ const doc=readDocument({kind:'RESUME',fileName:input.fileName,contentBase64:input.contentBase64});
+ if(!doc)throw new RecruitmentError(400,'INVALID_OFFER_PDF','Upload a valid PDF offer letter, up to 3 MiB.');
+ return transaction(async db=>{
+  await staff(db,actor);await lockSelection(db,applicationId);
+  const replay=(await db.query('SELECT id FROM applicant_offers WHERE application_id=$1 AND id=$2',[applicationId,input.requestId])).rows[0];
+  if(replay)return;
+  dateValid(input);
+  const old=await latest(db,applicationId);
+  if(old&&['DRAFT','RELEASED','ACCEPTED'].includes(old.state))throw conflict('OFFER_EXISTS','Withdraw the current draft or outstanding offer before preparing another. An accepted offer cannot be overwritten.');
+  const version=(old?.version??0)+1;
+  if(version>10)throw conflict('OFFER_VERSION_LIMIT','Maximum 10 offer versions per application.');
+  await db.query("INSERT INTO applicant_offers(id,application_id,version,designation,joining_date,respond_by,annual_ctc,file_name,size_bytes,content,state,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DRAFT',$11)",[input.requestId,applicationId,version,input.designation,input.joiningDate,input.respondBy,input.annualCtc,input.fileName,doc.content.length,doc.content,actor.id]);
+ });
+}
+export function releaseOffer(applicationId:string,offerId:string,actor:Staff){
+ return transaction(async db=>{
+  await staff(db,actor);await lockSelection(db,applicationId);
+  const offer=await latest(db,applicationId);
+  if(!offer||offer.id!==offerId)throw conflict('STALE_OFFER','The current offer has changed. Refresh the application.');
+  if(offer.state==='RELEASED')return;
+  if(offer.state!=='DRAFT')throw conflict('OFFER_STATE','Only a draft offer can be released.');
+  dateValid(offer);
+  await db.query("UPDATE applicant_offers SET state='RELEASED',released_at=now(),released_by=$2 WHERE id=$1",[offerId,actor.id]);
+  await event(db,applicationId,offerId,'OFFER_RELEASED','Your offer letter is available. Sign in to review the PDF and respond before the deadline.',true);
+ });
+}
+export function withdrawOffer(applicationId:string,offerId:string,actor:Staff){
+ return transaction(async db=>{
+  await staff(db,actor);await lockSelection(db,applicationId);
+  const offer=await latest(db,applicationId);
+  if(!offer||offer.id!==offerId)throw conflict('STALE_OFFER','The current offer has changed. Refresh the application.');
+  if(offer.state==='WITHDRAWN')return;
+  if(!['DRAFT','RELEASED'].includes(offer.state))throw conflict('OFFER_STATE','Only a draft or outstanding offer can be withdrawn.');
+  await db.query("UPDATE applicant_offers SET state='WITHDRAWN',withdrawn_at=now(),withdrawn_by=$2 WHERE id=$1",[offerId,actor.id]);
+  if(offer.releasedAt){await stopOldMail(db,offerId);await event(db,applicationId,offerId,'OFFER_WITHDRAWN','The recruitment team withdrew your outstanding offer. Check My Applications for updates.',true);}
+ });
+}
+export function respondOffer(applicationId:string,offerId:string,input:z.infer<typeof offerDecision>,owner:string){
+ return transaction(async db=>{
+  await lockSelection(db,applicationId,owner);
+  const offer=await latest(db,applicationId);
+  if(!offer||offer.id!==offerId||!offer.releasedAt)throw notFound('Offer');
+  const state=input.action==='ACCEPT'?'ACCEPTED':'DECLINED';
+  if(offer.state===state)return;
+  if(offer.state!=='RELEASED'||offer.expired)throw conflict('OFFER_CLOSED','This offer is no longer open for a response.');
+  // Database-time predicate is authoritative even if the deadline passes while processing.
+  const done=await db.query("UPDATE applicant_offers SET state=$2,responded_at=now(),response_note=$3 WHERE id=$1 AND state='RELEASED' AND respond_by>clock_timestamp()",[offerId,state,input.note||null]);
+  if(!done.rowCount)throw conflict('OFFER_CLOSED','This offer is no longer open for a response.');
+  await stopOldMail(db,offerId);
+  await event(db,applicationId,offerId,'OFFER_'+state,'Offer '+state.toLowerCase()+'. Your response is recorded in the portal.',false);
+ });
+}
+export async function listOffers(id:string,page:PageRequest,owner?:string){
+ const db=getDatabasePool();
+ if(!(await db.query('SELECT 1 FROM applicant_applications WHERE id=$1'+(owner?' AND applicant_id=$2':''),owner?[id,owner]:[id])).rows.length)throw notFound('Application');
+ return collectPage<Offer>(db,page,{from:'applicant_offers',where:'application_id=$1'+(owner?' AND released_at IS NOT NULL':''),select:fields,values:[id],sort:'created_at DESC,id ASC',sortColumn:'createdAt'});
+}
+export async function downloadOffer(applicationId:string,offerId:string,owner?:string):Promise<PrivateFile>{
+ const db=getDatabasePool();
+ const r=(await db.query<PrivateFile>('SELECT o.file_name AS "fileName",o.size_bytes AS "sizeBytes",o.content,\'application/pdf\' AS "mimeType" FROM applicant_offers o JOIN applicant_applications a ON a.id=o.application_id WHERE o.id=$1 AND a.id=$2'+(owner?' AND a.applicant_id=$3 AND o.released_at IS NOT NULL':''),owner?[offerId,applicationId,owner]:[offerId,applicationId])).rows[0];
+ if(!r)throw notFound('Offer');
+ return r;
+}

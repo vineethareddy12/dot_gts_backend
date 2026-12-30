@@ -1,3 +1,4 @@
+import { offerInput,offerDecision,createOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
 import { scheduleInput,bulkInput,responseInput,resultInput,finalInput,scheduleInterview,scheduleBulk,respondInterview,cancelInterview,recordResult,finalSelection,sendEventEmail,pageRecruitmentEvents,pageInterviewHistory } from './recruitment.interviews';
 import { jobPipeline, pipelineInput, saveJobPipeline, startApplicationPipeline } from './recruitment.pipeline';
 import { Router, type Request, type Response } from 'express';
@@ -145,6 +146,17 @@ applicantRecruitmentRoutes.post('/applications/:id/interviews/:interviewId/respo
  await respondInterview(applicationId,interviewId,input,identity.id);
  res.json({success:true,data:await getOwnApplication(applicationId,identity.id)});
 }));
+applicantRecruitmentRoutes.get('/applications/:id/offers',applicantHandler(async(req,res,identity)=>{
+ res.json({success:true,...await listOffers(id(req,'id','Application'),page(req),identity.id)});
+}));
+applicantRecruitmentRoutes.get('/applications/:id/offers/:offerId/download',applicantHandler(async(req,res,identity)=>{
+ download(res,await downloadOffer(id(req,'id','Application'),id(req,'offerId','Offer'),identity.id));
+}));
+applicantRecruitmentRoutes.post('/applications/:id/offers/:offerId/respond',applicantHandler(async(req,res,identity)=>{
+ const app=id(req,'id','Application');
+ await respondOffer(app,id(req,'offerId','Offer'),body(req.body,offerDecision,'Choose accept or decline.'),identity.id);
+ res.json({success:true,data:await getOwnApplication(app,identity.id)});
+}));
 export const adminRecruitmentRoutes = Router();
 adminRecruitmentRoutes.use((_req, res, next) => { nocache(res); next(); });
 adminRecruitmentRoutes.use(authenticateAdmin, requireRoles(['SUPER_ADMIN', 'HR_MANAGER', 'RECRUITER']));
@@ -206,6 +218,26 @@ adminRecruitmentRoutes.post('/:id/recruitment-events/:eventId/email',adminHandle
  const applicationId=id(req,'id','Application');
  await sendEventEmail(applicationId,id(req,'eventId','Notification'),actor);
  res.json({success:true,data:await getAdminApplication(applicationId)});
+}));
+adminRecruitmentRoutes.get('/:id/offers',adminHandler(async(req,res)=>{
+ res.json({success:true,...await listOffers(id(req,'id','Application'),page(req))});
+}));
+adminRecruitmentRoutes.post('/:id/offers',adminHandler(async(req,res,actor)=>{
+ const app=id(req,'id','Application');
+ if(typeof req.body?.contentBase64==='string'&&req.body.contentBase64.length>Math.ceil(MAX_FILE_BYTES/3)*4)throw new RecruitmentError(413,'DOCUMENT_TOO_LARGE','The offer exceeds the 3 MiB limit.');
+ await createOffer(app,body(req.body,offerInput,'Check the role, joining date, response deadline, salary and PDF.'),actor);
+ res.status(201).json({success:true,data:await getAdminApplication(app)});
+}));
+adminRecruitmentRoutes.get('/:id/offers/:offerId/download',adminHandler(async(req,res)=>{
+ download(res,await downloadOffer(id(req,'id','Application'),id(req,'offerId','Offer')));
+}));
+adminRecruitmentRoutes.post('/:id/offers/:offerId/release',adminHandler(async(req,res,actor)=>{
+ const app=id(req,'id','Application');await releaseOffer(app,id(req,'offerId','Offer'),actor);
+ res.json({success:true,data:await getAdminApplication(app)});
+}));
+adminRecruitmentRoutes.post('/:id/offers/:offerId/withdraw',adminHandler(async(req,res,actor)=>{
+ const app=id(req,'id','Application');await withdrawOffer(app,id(req,'offerId','Offer'),actor);
+ res.json({success:true,data:await getAdminApplication(app)});
 }));
 adminRecruitmentRoutes.get('/:id', adminHandler(async (req, res) => {
   res.json({ success: true, data: await getAdminApplication(id(req, 'id', 'Application')) });

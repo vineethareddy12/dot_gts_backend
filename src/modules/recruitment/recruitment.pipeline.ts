@@ -31,7 +31,8 @@ export async function jobPipeline(jobId:string) {
   const counts=await db.query<{status:string;total:string}>('SELECT status,count(*)::text AS total FROM applicant_applications WHERE job_id=$1 GROUP BY status',[jobId]);
   const started=await db.query<{total:string}>('SELECT count(*)::text AS total FROM applicant_recruitment_processes WHERE job_id=$1',[jobId]);
   const recruitmentCounts=await db.query<{outcome:string;total:string}>('SELECT outcome,count(*)::text AS total FROM applicant_recruitment_processes WHERE job_id=$1 GROUP BY outcome',[jobId]);
-  return {...job.rows[0],...current,recruitmentCounts:Object.fromEntries(recruitmentCounts.rows.map(r=>[r.outcome,Number(r.total)])),counts:Object.fromEntries(counts.rows.map(r=>[r.status,Number(r.total)])),interviewProcesses:Number(started.rows[0].total)};
+  const offers=await db.query<{state:string;total:string}>(`SELECT state,count(*)::text AS total FROM (SELECT DISTINCT ON (o.application_id) CASE WHEN o.state='RELEASED' AND o.respond_by<=now() THEN 'EXPIRED' ELSE o.state END AS state FROM applicant_offers o JOIN applicant_applications a ON a.id=o.application_id WHERE a.job_id=$1 ORDER BY o.application_id,o.version DESC) newest GROUP BY state`,[jobId]);
+  return {...job.rows[0],...current,offerCounts:Object.fromEntries(offers.rows.map(r=>[r.state,Number(r.total)])),recruitmentCounts:Object.fromEntries(recruitmentCounts.rows.map(r=>[r.outcome,Number(r.total)])),counts:Object.fromEntries(counts.rows.map(r=>[r.status,Number(r.total)])),interviewProcesses:Number(started.rows[0].total)};
 }
 export async function saveJobPipeline(jobId:string,input:PipelineInput,actor:Staff){
   await transaction(async db=>{

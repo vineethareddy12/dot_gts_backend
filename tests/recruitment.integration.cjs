@@ -351,6 +351,56 @@ async function run() {
     assert.ok(historyPage.value.data.some(e=>e.feedback==='Private fixture feedback'));
 
 
+    // Offer letter lifecycle on the selected fictional application; no mail provider calls.
+    const offerPath=adminPath+'/offers', ownOfferPath='/applicant/applications/'+application.id+'/offers';
+    const offerPayload=(id)=>({requestId:id,designation:'QA Engineer',joiningDate:new Date(Date.now()+86400000*10).toISOString().slice(0,10),respondBy:new Date(Date.now()+86400000).toISOString(),annualCtc:450000,fileName:'qa-offer.pdf',contentBase64:pdf});
+    const offer1=randomUUID(),offer2=randomUUID(),offer3=randomUUID();
+    const createOffer=(id,expected=201,path=offerPath,override={})=>call(path,expected,{admin:true,method:'POST',body:{...offerPayload(id),...override}});
+    const actionOffer=(id,action,expected=200)=>call(offerPath+'/'+id+'/'+action,expected,{admin:true,method:'POST',body:{}});
+    const respondOffer=(id,action,expected=200,cookie=a.cookie)=>call(ownOfferPath+'/'+id+'/respond',expected,{cookie,method:'POST',body:{action,note:'Synthetic QA response'}});
+    await createOffer(randomUUID(),409,laterPath+'/offers');
+    await createOffer(randomUUID(),400,offerPath,{fileName:'not.pdf',contentBase64:png});
+    await createOffer(randomUUID(),400,offerPath,{respondBy:new Date(Date.now()-86400000).toISOString()});
+    const draftOffer=await createOffer(offer1);
+    assert.equal(draftOffer.value.data.offer.state,'DRAFT');
+    assert.equal(draftOffer.value.data.offer.version,1);
+    assert.ok(!('content' in draftOffer.value.data.offer));
+    await createOffer(offer1);await createOffer(randomUUID(),409);
+    assert.equal((await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data.offer,null);
+    assert.equal((await call(ownOfferPath,200,{cookie:a.cookie})).value.data.length,0);
+    await call(ownOfferPath+'/'+offer1+'/download',404,{cookie:a.cookie});
+    await respondOffer(offer1,'ACCEPT',404);
+    const adminDownload=await call(offerPath+'/'+offer1+'/download',200,{admin:true,binary:true});
+    assert.equal(adminDownload.value.toString('base64'),pdf);
+    await call(offerPath+'/'+offer1+'/download',401,{cookie:a.cookie});
+    await actionOffer(offer1,'release');await actionOffer(offer1,'release');
+    const released=(await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data;
+    assert.equal(released.offer.state,'RELEASED');
+    assert.equal(released.recruitmentEvents.filter(e=>e.kind==='OFFER_RELEASED').length,1);
+    assert.ok(released.recruitmentEvents.every(e=>!('emailStatus' in e)));
+    await call(ownOfferPath+'/'+offer1+'/download',404,{cookie:b.cookie});
+    await respondOffer(offer1,'ACCEPT',404,b.cookie);
+    const downloaded=await call(ownOfferPath+'/'+offer1+'/download',200,{cookie:a.cookie,binary:true});
+    assert.equal(downloaded.value.toString('base64'),pdf);
+    assert.equal(downloaded.headers.get('x-content-type-options'),'nosniff');
+    assert.match(downloaded.headers.get('cache-control'),/no-store/);
+    await actionOffer(offer1,'withdraw');await respondOffer(offer1,'ACCEPT',409);
+    await createOffer(offer2);await actionOffer(offer2,'release');
+    await pool.query("UPDATE applicant_offers SET respond_by=now()-interval '1 minute' WHERE id=$1",[offer2]);
+    await respondOffer(offer2,'ACCEPT',409);await actionOffer(offer2,'withdraw');
+    await createOffer(offer3);await actionOffer(offer3,'release');
+    await respondOffer(offer3,'DECLINE');await respondOffer(offer3,'DECLINE');
+    await respondOffer(offer3,'ACCEPT',409);
+    const offer4=randomUUID();await createOffer(offer4);await actionOffer(offer4,'release');
+    const acceptedOffer=await respondOffer(offer4,'ACCEPT');
+    assert.equal(acceptedOffer.value.data.offer.state,'ACCEPTED');
+    await respondOffer(offer4,'ACCEPT');await actionOffer(offer4,'withdraw',409);await createOffer(randomUUID(),409);
+    assert.equal((await call(offerPath,200,{admin:true})).value.data.length,4);
+    assert.equal((await call(ownOfferPath,200,{cookie:a.cookie})).value.data.length,4);
+    assert.equal((await call(offerPath+'?pageSize=11',400,{admin:true})).status,400);
+    assert.equal((await call(ownOfferPath,404,{cookie:b.cookie})).status,404);
+    console.log('PASS: draft private, release idempotent, protected PDF downloads, version history, withdrawal, expiration, decline and accept, valid selection and mail state.');
+
     // Populate bounded metadata to test server-side record cap and stable order.
     for (let i = 0; i < 18; i++) {
       await pool.query(
