@@ -434,7 +434,17 @@ async function run() {
     fs.writeFileSync('/tmp/gts-template-preview.pdf',preview);fs.writeFileSync('/tmp/gts-template-issuedPdf.pdf',issuedPdf);
     await respondOffer(offer3,'DECLINE');await respondOffer(offer3,'DECLINE');
     await respondOffer(offer3,'ACCEPT',409);
-    const offer4=randomUUID();await createOffer(offer4);await actionOffer(offer4,'release');
+    const offer4=randomUUID(),directPath=offerPath+'/issue-upload';
+    await call(directPath,401,{cookie:a.cookie,method:'POST',body:offerPayload(offer4)});
+    await call(directPath,400,{admin:true,method:'POST',body:{...offerPayload(offer4),fileName:'not.pdf',contentBase64:png}});
+    const direct=await call(directPath,201,{admin:true,method:'POST',body:offerPayload(offer4)});
+    assert.equal(direct.value.data.offer.state,'RELEASED');assert.equal(direct.value.data.offer.id,offer4);
+    const applicantDirect=(await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data;
+    assert.equal(applicantDirect.offer.id,offer4);assert.equal(applicantDirect.offer.state,'RELEASED');
+    await call(directPath,201,{admin:true,method:'POST',body:offerPayload(offer4)});
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM applicant_recruitment_events WHERE offer_id=$1 AND kind='OFFER_RELEASED'",[offer4])).rows[0].count,1);
+    await call(directPath,409,{admin:true,method:'POST',body:offerPayload(randomUUID())});
+
     const acceptedOffer=await respondOffer(offer4,'ACCEPT');
     assert.equal(acceptedOffer.value.data.offer.state,'ACCEPTED');
     await respondOffer(offer4,'ACCEPT');await actionOffer(offer4,'withdraw',409);await createOffer(randomUUID(),409);

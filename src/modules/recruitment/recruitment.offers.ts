@@ -50,21 +50,24 @@ async function auditOffer(db:Queryable,actor:Staff,id:string,action:string,title
 async function stopOldMail(db:Queryable,id:string){
  await db.query("UPDATE applicant_recruitment_events SET email_status='NOT_APPLICABLE' WHERE offer_id=$1 AND kind='OFFER_RELEASED' AND email_status IN ('PENDING','FAILED')",[id]);
 }
-export function createOffer(applicationId:string,input:OfferInput,actor:Staff){
+export function createOffer(applicationId:string,input:OfferInput,actor:Staff){return uploadedOffer(applicationId,input,actor,false);}
+export function issueUploadedOffer(applicationId:string,input:OfferInput,actor:Staff){return uploadedOffer(applicationId,input,actor,true);}
+function uploadedOffer(applicationId:string,input:OfferInput,actor:Staff,issue:boolean){
  const doc=readDocument({kind:'RESUME',fileName:input.fileName,contentBase64:input.contentBase64});
  if(!doc)throw new RecruitmentError(400,'INVALID_OFFER_PDF','Upload a valid PDF offer letter, up to 3 MiB.');
  return transaction(async db=>{
   await staff(db,actor);await lockSelection(db,applicationId);
-  const replay=(await db.query('SELECT id FROM applicant_offers WHERE application_id=$1 AND id=$2',[applicationId,input.requestId])).rows[0];
-  if(replay)return;
+  const replay=(await db.query('SELECT id,released_at FROM applicant_offers WHERE application_id=$1 AND id=$2',[applicationId,input.requestId])).rows[0];
+  if(replay){if(issue&&!replay.released_at)throw conflict('OFFER_EXISTS','This request is already a private draft. Review and issue that draft.');return;}
   dateValid(input);
   const old=await latest(db,applicationId);
   if(old&&['DRAFT','RELEASED','ACCEPTED'].includes(old.state))throw conflict('OFFER_EXISTS','Withdraw the current draft or outstanding offer before preparing another. An accepted offer cannot be overwritten.');
   const version=(old?.version??0)+1;
   if(old&&!input.revisionReason?.trim())throw new RecruitmentError(400,'REVISION_REASON_REQUIRED','Enter a reason for the new offer version.');
   if(version>10)throw conflict('OFFER_VERSION_LIMIT','Maximum 10 offer versions per application.');
-  await db.query("INSERT INTO applicant_offers(id,application_id,version,designation,joining_date,respond_by,annual_ctc,file_name,size_bytes,content,state,created_by,revision_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DRAFT',$11,$12)",[input.requestId,applicationId,version,input.designation,input.joiningDate,input.respondBy,input.annualCtc,input.fileName,doc.content.length,doc.content,actor.id,input.revisionReason||null]);
-  await auditOffer(db,actor,input.requestId,'OFFER_DRAFT_CREATED',input.designation,'Version '+version+' uploaded as private draft');
+  await db.query("INSERT INTO applicant_offers(id,application_id,version,designation,joining_date,respond_by,annual_ctc,file_name,size_bytes,content,state,created_by,revision_reason,released_at,released_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$13,$11,$12,CASE WHEN $13::text='RELEASED' THEN now() ELSE null END,$14)",[input.requestId,applicationId,version,input.designation,input.joiningDate,input.respondBy,input.annualCtc,input.fileName,doc.content.length,doc.content,actor.id,input.revisionReason||null,issue?'RELEASED':'DRAFT',issue?actor.id:null]);
+  await auditOffer(db,actor,input.requestId,issue?'OFFER_ISSUED':'OFFER_DRAFT_CREATED',input.designation,'Version '+version+(issue?' uploaded and issued':' uploaded as private draft'));
+  if(issue)await event(db,applicationId,input.requestId,'OFFER_RELEASED','Your offer letter is available. Sign in to review the PDF and respond before the deadline.',true);
  });
 }
 export function createGeneratedOffer(applicationId:string,input:z.infer<typeof generatedOfferInput>,actor:Staff){

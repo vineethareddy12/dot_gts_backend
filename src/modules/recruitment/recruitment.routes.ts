@@ -2,7 +2,7 @@ import { interviewDeskStages, listInterviewDesk } from './recruitment.interview-
 import { listApplicants,applicantDetail,applicantApplications,setApplicantStatus,overview } from './recruitment.directory';
 import { ownOfferDirectory } from './recruitment.offers';
 import { onboardingInviteInput,onboardingSubmitInput,inviteOnboarding,cancelOnboarding,submitOnboarding } from './recruitment.onboarding';
-import { offerInput,generatedOfferInput,offerDecision,createOffer,createGeneratedOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
+import { offerInput,generatedOfferInput,offerDecision,createOffer,issueUploadedOffer,createGeneratedOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
 import { scheduleInput,bulkInput,responseInput,resultInput,finalInput,scheduleInterview,scheduleBulk,respondInterview,cancelInterview,recordResult,finalSelection,sendEventEmail,pageRecruitmentEvents,pageInterviewHistory } from './recruitment.interviews';
 import { jobPipeline, pipelineInput, saveJobPipeline, startApplicationPipeline } from './recruitment.pipeline';
 import { Router, type Request, type Response } from 'express';
@@ -258,6 +258,12 @@ adminRecruitmentRoutes.post('/:id/offers',adminHandler(async(req,res,actor)=>{
  const app=id(req,'id','Application');
  if(typeof req.body?.contentBase64==='string'&&req.body.contentBase64.length>Math.ceil(MAX_FILE_BYTES/3)*4)throw new RecruitmentError(413,'DOCUMENT_TOO_LARGE','The offer exceeds the 3 MiB limit.');
  await createOffer(app,body(req.body,offerInput,'Check the role, joining date, response deadline, salary and PDF.'),actor);
+ res.status(201).json({success:true,data:await getAdminApplication(app)});
+}));
+adminRecruitmentRoutes.post('/:id/offers/issue-upload',adminHandler(async(req,res,actor)=>{
+ const app=id(req,'id','Application');
+ if(typeof req.body?.contentBase64==='string'&&req.body.contentBase64.length>Math.ceil(MAX_FILE_BYTES/3)*4)throw new RecruitmentError(413,'DOCUMENT_TOO_LARGE','The offer exceeds the 3 MiB limit.');
+ await issueUploadedOffer(app,body(req.body,offerInput,'Check the joining date, response deadline and approved offer PDF.'),actor);
  res.status(201).json({success:true,data:await getAdminApplication(app)});
 }));
 adminRecruitmentRoutes.post('/:id/offers/generate',adminHandler(async(req,res,actor)=>{const app=id(req,'id','Application');await createGeneratedOffer(app,body(req.body,generatedOfferInput,'Check all mandatory template details, compensation, terms and signatory.'),actor);res.status(201).json({success:true,data:await getAdminApplication(app)});}));
