@@ -603,6 +603,27 @@ async function run() {
     console.log('PASS: idempotent original catalog, versioned company content, draft/publish/unpublish/archive, image ownership and public visibility, ten-per-page, validated persisted contact, idempotency rate limit, private enquiry notes/history, role gates.');
     await pool.query('UPDATE admin_users SET is_active=false WHERE id=$1', [adminId]);
     await call('/admin/applications', [401, 403], { admin: true });
+    // Auto-email outbox: committed new notifications only. All addresses and
+    // transport are isolated fixtures; the injected delivery function never contacts Brevo.
+    const {drainRecruitmentEmailQueue}=require('../src/modules/recruitment/recruitment.email-worker.ts');
+    const {recordRecruitmentEvent}=require('../src/modules/recruitment/recruitment.interviews.ts');
+    await pool.query('UPDATE applicant_recruitment_events SET email_auto_queued=false');
+    await pool.query("UPDATE applicant_accounts SET email='first@fixture-mail.localdomain',status='ACTIVE' WHERE id=$1",[a.id]);
+    for(const kind of ['QA_AUTO_ACCEPT','QA_AUTO_FAIL','QA_AUTO_UNKNOWN'])await recordRecruitmentEvent(pool,application.id,null,kind,kind,true);
+    const oldMailId=randomUUID(),staleMailId=randomUUID();
+    await pool.query("INSERT INTO applicant_recruitment_events(id,application_id,kind,message,email_status,email_auto_queued) VALUES($1,$2,'QA_LEGACY','Old pending notification','PENDING',false)",[oldMailId,application.id]);
+    await pool.query("INSERT INTO applicant_recruitment_events(id,application_id,kind,message,email_status,email_auto_queued,email_attempts,email_claimed_at) VALUES($1,$2,'QA_STALE','Interrupted notification','SENDING',true,1,now()-interval '3 minutes')",[staleMailId,application.id]);
+    await recordRecruitmentEvent(pool,later.id,null,'QA_RESERVED','Synthetic recipient must be suppressed',true);
+    const sent=[];
+    const deliver=async m=>{sent.push(m.message);return {status:m.message==='QA_AUTO_ACCEPT'?'ACCEPTED':m.message==='QA_AUTO_FAIL'?'FAILED':'UNKNOWN',providerId:'fixture-provider'};};
+    assert.equal(await drainRecruitmentEmailQueue(deliver),3);
+    assert.equal(await drainRecruitmentEmailQueue(deliver),0);
+    assert.equal(sent.length,3);
+    const mailRows=(await pool.query("SELECT kind,email_status,email_attempts FROM applicant_recruitment_events WHERE kind LIKE 'QA_%'")).rows;
+    const state=Object.fromEntries(mailRows.map(x=>[x.kind,x.email_status]));
+    assert.equal(state.QA_AUTO_ACCEPT,'ACCEPTED');assert.equal(state.QA_AUTO_FAIL,'FAILED');assert.equal(state.QA_AUTO_UNKNOWN,'UNKNOWN');
+    assert.equal(state.QA_LEGACY,'PENDING');assert.equal(state.QA_STALE,'UNKNOWN');assert.equal(state.QA_RESERVED,'NOT_APPLICABLE');
+    console.log('PASS: auto-email queue sends newly committed items once; rejected/uncertain sends independently tracked; legacy, stale and reserved-recipient protections.');
     console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin, job-specific versioned pipelines and independent candidate tracking, interview schedules, stale responses, bulk, private feedback and final selection.');
   } finally {
     await new Promise(resolve => server.close(resolve));

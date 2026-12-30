@@ -1,3 +1,4 @@
+import { autoQueueRecruitmentEmail } from './recruitment-mail.config';
 import type { PageRequest } from '../../shared/pagination';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
@@ -36,7 +37,7 @@ export async function latestAppointment(db:Queryable,id:string,position:number):
   return (await db.query<Appointment>('SELECT '+appointmentFields+' FROM applicant_interviews WHERE application_id=$1 AND round_position=$2 ORDER BY attempt DESC LIMIT 1',[id,position])).rows[0]??null;
 }
 export async function recordRecruitmentEvent(db:Queryable,applicationId:string,interviewId:string|null,kind:string,message:string,mail=true){
-  await db.query('INSERT INTO applicant_recruitment_events(id,application_id,interview_id,kind,message,email_status) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),applicationId,interviewId,kind,message,mail?'PENDING':'NOT_APPLICABLE']);
+  await db.query('INSERT INTO applicant_recruitment_events(id,application_id,interview_id,kind,message,email_status,email_auto_queued) VALUES($1,$2,$3,$4,$5,$6,$7)',[randomUUID(),applicationId,interviewId,kind,message,mail?'PENDING':'NOT_APPLICABLE',mail&&autoQueueRecruitmentEmail()]);
 }
 function active(p:Process,position:number){
   if(p.outcome!=='IN_PROGRESS'||position!==p.current_round)throw fail('ROUND_NOT_ACTIVE','This is not the active interview round.');
@@ -98,7 +99,7 @@ export function respondInterview(id:string,interviewId:string,input:z.infer<type
   if(a.state!=='SCHEDULED'&&!(a.state==='ACCEPTED'&&target==='RESCHEDULE_REQUESTED'))throw fail('INVALID_INTERVIEW_STATE','This appointment no longer accepts a response.');
   if(new Date(a.scheduledAt).getTime()<=Date.now())throw fail('INTERVIEW_STARTED','This appointment has already started.');
   await db.query('UPDATE applicant_interviews SET state=$2,response_note=$3,updated_at=now() WHERE id=$1',[a.id,target,input.note||null]);
-  await recordRecruitmentEvent(db,id,a.id,target,input.action==='ACCEPT'?'Interview invitation accepted.':'Rescheduling requested.',false);
+  await recordRecruitmentEvent(db,id,a.id,target,input.action==='ACCEPT'?'Your interview invitation was accepted.':'Your rescheduling request was recorded.',true);
   return latestAppointment(db,id,p.current_round);
 });}
 export function cancelInterview(id:string,interviewId:string,actor:Staff){return transaction(async db=>{
@@ -132,7 +133,7 @@ export function finalSelection(id:string,outcome:'SELECTED'|'NOT_SELECTED',actor
   await recordRecruitmentEvent(db,id,null,'FINAL_SELECTION',outcome==='SELECTED'?'You have been selected. The recruitment team will update the offer details.':'You were not selected for this role.');
 });}
 export async function recruitmentEvents(db:Queryable,id:string,admin:boolean){
-  const fields='id, kind, message, created_at AS "createdAt"'+(admin?', email_status AS "emailStatus", email_attempts AS "emailAttempts", emailed_at AS "emailedAt"':'');
+  const fields='id, kind, message, created_at AS "createdAt"'+(admin?', email_status AS "emailStatus", email_attempts AS "emailAttempts", emailed_at AS "emailedAt", email_auto_queued AS "autoQueued"':'');
   return (await db.query('SELECT '+fields+' FROM applicant_recruitment_events WHERE application_id=$1 ORDER BY created_at DESC,id DESC LIMIT 10',[id])).rows;
 }
 export async function reviewHistory(db:Queryable,id:string){
@@ -150,19 +151,19 @@ export async function sendEventEmail(applicationId:string,eventId:string,actor:S
     if(!row)throw notFound('Notification');
     if(!['PENDING','FAILED'].includes(row.email_status))throw fail('EMAIL_ALREADY_HANDLED','This email has already been sent, is pending confirmation, or is no longer applicable.');
     if(row.email_attempts>=5)throw fail('EMAIL_ATTEMPT_LIMIT','Email retry limit reached. Check the provider before trying again.');
-    await db.query("UPDATE applicant_recruitment_events SET email_status='SENDING',email_attempts=email_attempts+1 WHERE id=$1",[eventId]);
+    await db.query("UPDATE applicant_recruitment_events SET email_status='SENDING',email_attempts=email_attempts+1,email_claimed_at=now() WHERE id=$1",[eventId]);
     return row;
   });
   const {status,providerId}=await deliverRecruitmentEmail({key,senderEmail,senderName:match?.[1].trim()||'GTSInfo Careers',email:claimed.email,jobTitle:claimed.job_title,reference:claimed.reference,message:claimed.message,origin:env.FRONTEND_URL});
-  await getDatabasePool().query("UPDATE applicant_recruitment_events SET email_status=$2,email_message_id=$3,emailed_at=CASE WHEN $2='ACCEPTED' THEN now() ELSE null END WHERE id=$1 AND email_status='SENDING'",[eventId,status,providerId]);
+  await getDatabasePool().query("UPDATE applicant_recruitment_events SET email_status=$2,email_message_id=$3,email_claimed_at=null,emailed_at=CASE WHEN $2='ACCEPTED' THEN now() ELSE null END WHERE id=$1 AND email_status='SENDING'",[eventId,status,providerId]);
   return {status};
 }
 
-export async function deliverRecruitmentEmail(input:{key:string;senderEmail:string;senderName:string;email:string;jobTitle:string;reference:string;message:string;origin:string},request:typeof fetch=fetch){
+export async function deliverRecruitmentEmail(input:{key:string;senderEmail:string;senderName:string;email:string;jobTitle:string;reference:string;message:string;origin:string;subject?:string;portalPath?:'/applicant/dashboard/applications'|'/applicant/dashboard/offers'},request:typeof fetch=fetch){
   let status='UNKNOWN',providerId:string|null=null;
   try{
     const response=await request('https://api.brevo.com/v3/smtp/email',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'api-key':input.key,'Content-Type':'application/json',Accept:'application/json'},
-      body:JSON.stringify({sender:{name:input.senderName,email:input.senderEmail},to:[{email:input.email}],subject:'GTSInfo recruitment update',textContent:input.message+'\n\nJob: '+input.jobTitle+'\nApplication: '+input.reference+'\nSign in: '+new URL('/applicant/dashboard/applications',input.origin).href})});
+      body:JSON.stringify({sender:{name:input.senderName,email:input.senderEmail},to:[{email:input.email}],subject:input.subject??'GTSInfo recruitment update',textContent:input.message+'\n\nJob: '+input.jobTitle+'\nApplication: '+input.reference+'\nSign in: '+new URL(input.portalPath??'/applicant/dashboard/applications',input.origin).href})});
     if(response.ok){const payload=await response.json();if(typeof payload.messageId==='string'&&payload.messageId){status='ACCEPTED';providerId=payload.messageId.slice(0,200);}}
     else if(response.status>=400&&response.status<500)status='FAILED';
   }catch{/* Network errors have uncertain delivery; prevent automatic duplicate sends. */}
@@ -172,7 +173,7 @@ export async function deliverRecruitmentEmail(input:{key:string;senderEmail:stri
 export async function pageRecruitmentEvents(id:string,page:PageRequest,admin:boolean,owner?:string){
  const db=getDatabasePool();
  if(!(await db.query('SELECT 1 FROM applicant_applications WHERE id=$1'+(owner?' AND applicant_id=$2':''),owner?[id,owner]:[id])).rows.length)throw notFound('Application');
- const fields='id,kind,message,created_at AS "createdAt"'+(admin?',email_status AS "emailStatus",email_attempts AS "emailAttempts",emailed_at AS "emailedAt"':'');
+ const fields='id,kind,message,created_at AS "createdAt"'+(admin?',email_status AS "emailStatus",email_attempts AS "emailAttempts",emailed_at AS "emailedAt",email_auto_queued AS "autoQueued"':'');
  return collectPage(db,page,{select:fields,from:'applicant_recruitment_events',where:'application_id=$1',values:[id],sort:'created_at DESC,id ASC',sortColumn:'createdAt'});
 }
 export async function pageInterviewHistory(id:string,page:PageRequest){

@@ -112,6 +112,11 @@ CREATE TABLE IF NOT EXISTS applicant_recruitment_events (
   emailed_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS applicant_recruitment_events_recent_idx ON applicant_recruitment_events(application_id,created_at DESC,id);
+-- Old events remain unqueued. Only newly committed applicant-facing events opt in.
+ALTER TABLE applicant_recruitment_events ADD COLUMN IF NOT EXISTS email_auto_queued boolean NOT NULL DEFAULT false;
+ALTER TABLE applicant_recruitment_events ADD COLUMN IF NOT EXISTS email_claimed_at timestamptz;
+CREATE INDEX IF NOT EXISTS recruitment_email_queue_idx ON applicant_recruitment_events(created_at,id) WHERE email_auto_queued AND email_status='PENDING';
+
 
 CREATE TABLE IF NOT EXISTS applicant_offers (
   id uuid PRIMARY KEY,

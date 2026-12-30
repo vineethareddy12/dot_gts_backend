@@ -1,3 +1,4 @@
+import { autoQueueRecruitmentEmail } from './recruitment-mail.config';
 import { makeOfferPdf, offerReference, type OfferSnapshot } from './offer-pdf';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -41,7 +42,7 @@ function dateValid(input:{respondBy:string;joiningDate:string}){
  if(input.joiningDate<new Date(new Date(input.respondBy).getTime()+19800000).toISOString().slice(0,10))throw new RecruitmentError(400,'OFFER_JOINING_DATE','Joining date must not precede the response deadline.');
 }
 async function event(db:Queryable,applicationId:string,offerId:string,kind:string,message:string,mail:boolean){
- await db.query('INSERT INTO applicant_recruitment_events(id,application_id,offer_id,kind,message,email_status) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),applicationId,offerId,kind,message,mail?'PENDING':'NOT_APPLICABLE']);
+ await db.query('INSERT INTO applicant_recruitment_events(id,application_id,offer_id,kind,message,email_status,email_auto_queued) VALUES($1,$2,$3,$4,$5,$6,$7)',[randomUUID(),applicationId,offerId,kind,message,mail?'PENDING':'NOT_APPLICABLE',mail&&autoQueueRecruitmentEmail()]);
 }
 async function auditOffer(db:Queryable,actor:Staff,id:string,action:string,title:string,details:string){
  await db.query("INSERT INTO audit_logs(id,category,action,actor_id,actor_name,actor_role,target_type,target_id,target_title,details) SELECT $1,'OFFER',$2,id,name,role,'OFFER',$3,$4,$5 FROM admin_users WHERE id=$6",[randomUUID(),action,id,title,details,actor.id]);
@@ -124,7 +125,7 @@ export function respondOffer(applicationId:string,offerId:string,input:z.infer<t
   const done=await db.query("UPDATE applicant_offers SET state=$2,responded_at=now(),response_note=$3 WHERE id=$1 AND state='RELEASED' AND respond_by>clock_timestamp()",[offerId,state,input.note||null]);
   if(!done.rowCount)throw conflict('OFFER_CLOSED','This offer is no longer open for a response.');
   await stopOldMail(db,offerId);
-  await event(db,applicationId,offerId,'OFFER_'+state,'Offer '+state.toLowerCase()+'. Your response is recorded in the portal.',false);
+  await event(db,applicationId,offerId,'OFFER_'+state,'Offer '+state.toLowerCase()+'. Your response is recorded in the portal.',true);
  });
 }
 export async function listOffers(id:string,page:PageRequest,owner?:string){

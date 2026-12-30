@@ -1,8 +1,10 @@
 import { createApp } from './app';
 import { env } from './config/env';
 import { autoMigrateDatabase } from './database/autoMigrate';
+import { startRecruitmentEmailWorker } from './modules/recruitment/recruitment.email-worker';
 
 const app = createApp();
+let stopRecruitmentMail=()=>{};
 
 const server = app.listen(env.PORT, async () => {
   console.log('====================================================');
@@ -17,11 +19,13 @@ const server = app.listen(env.PORT, async () => {
   console.log('====================================================');
 
   // Automatically create database and tables
-  await autoMigrateDatabase();
+  const result=await autoMigrateDatabase();
+  if(result.success)stopRecruitmentMail=startRecruitmentEmailWorker();
 });
 
 // Process signal handling
 process.on('SIGTERM', () => {
+  stopRecruitmentMail();
   console.log('SIGTERM signal received: closing HTTP server');
   server.close(() => {
     console.log('HTTP server closed');
@@ -29,6 +33,7 @@ process.on('SIGTERM', () => {
 });
 
 process.on('SIGINT', () => {
+  stopRecruitmentMail();
   console.log('SIGINT signal received: closing HTTP server');
   server.close(() => {
     console.log('HTTP server closed');

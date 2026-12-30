@@ -56,6 +56,6 @@ export function submitOnboarding(id:string,input:z.infer<typeof onboardingSubmit
   try{await db.query(`INSERT INTO employees(id,employee_code,full_name,email,phone,department,designation,employment_type,joining_date,location,reporting_manager,blood_group,emergency_contact,avatar_url,status,id_card_status,email_status,verification_token)
   VALUES($1,NULL,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'PENDING','NOT_GENERATED','NOT_SENT',NULL)`,[employeeId,a.full_name,a.email.trim().toLowerCase(),input.phone,i.department,i.designation,i.employment_type,i.joining_date,i.location,i.reporting_manager,input.bloodGroup,input.emergencyContact,photoUrl]);}catch(e){if((e as {code?:string}).code==='23505')throw conflict('EMPLOYEE_EXISTS','An employee record already exists. Contact HR.');throw e;}
   await db.query("UPDATE applicant_onboarding SET status='SUBMITTED',employee_id=$2,submitted_at=now() WHERE id=$1",[i.id,employeeId]);await stopInvitationMail(db,id);
-  await recordRecruitmentEvent(db,id,null,'ONBOARDING_SUBMITTED','Your employee onboarding was submitted to HR. Your employee ID will be issued only after approval.',false);
+  await recordRecruitmentEvent(db,id,null,'ONBOARDING_SUBMITTED','Your employee onboarding was submitted to HR. Your employee ID will be issued only after approval.',true);
  });
 }
