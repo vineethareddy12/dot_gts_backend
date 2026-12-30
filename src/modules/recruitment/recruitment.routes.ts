@@ -1,3 +1,5 @@
+import { listApplicants,applicantDetail,applicantApplications,setApplicantStatus,overview } from './recruitment.directory';
+import { ownOfferDirectory } from './recruitment.offers';
 import { onboardingInviteInput,onboardingSubmitInput,inviteOnboarding,cancelOnboarding,submitOnboarding } from './recruitment.onboarding';
 import { offerInput,offerDecision,createOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
 import { scheduleInput,bulkInput,responseInput,resultInput,finalInput,scheduleInterview,scheduleBulk,respondInterview,cancelInterview,recordResult,finalSelection,sendEventEmail,pageRecruitmentEvents,pageInterviewHistory } from './recruitment.interviews';
@@ -164,10 +166,26 @@ applicantRecruitmentRoutes.post('/applications/:id/onboarding/submit',applicantH
  await submitOnboarding(app,body(req.body,onboardingSubmitInput,'Complete the phone, emergency contact, blood group, photo and consent fields.'),identity.id);
  res.json({success:true,data:await getOwnApplication(app,identity.id)});
 }));
+applicantRecruitmentRoutes.get('/offers',applicantHandler(async(req,res,identity)=>{
+ res.json({success:true,...await ownOfferDirectory(identity.id,page(req))});
+}));
+export const adminApplicantDirectoryRoutes=Router();
+adminApplicantDirectoryRoutes.use(authenticateAdmin,requireRoles(['SUPER_ADMIN','HR_MANAGER','RECRUITER']));
+adminApplicantDirectoryRoutes.get('/',adminHandler(async(req,res)=>{
+ const filters=body({search:queryString(req.query.search,'search',100),status:queryString(req.query.status,'status',20),jobId:queryString(req.query.jobId,'jobId',64),applicationStatus:queryString(req.query.applicationStatus,'applicationStatus',30)},z.object({search:z.string().optional(),status:z.enum(['ACTIVE','DISABLED']).optional(),jobId:jobIdentifier.optional(),applicationStatus:z.enum(['SUBMITTED','UNDER_REVIEW','SHORTLISTED','REJECTED','SELECTED','OFFER_ACCEPTED']).optional()}),'Invalid applicant filters.');
+ res.json({success:true,...await listApplicants(filters,page(req))});
+}));
+adminApplicantDirectoryRoutes.get('/:id',adminHandler(async(req,res)=>{res.json({success:true,data:await applicantDetail(id(req,'id','Applicant'))});}));
+adminApplicantDirectoryRoutes.get('/:id/applications',adminHandler(async(req,res)=>{res.json({success:true,...await applicantApplications(id(req,'id','Applicant'),page(req))});}));
+adminApplicantDirectoryRoutes.patch('/:id/status',adminHandler(async(req,res,actor)=>{
+ const applicant=id(req,'id','Applicant'),input=body(req.body,z.object({status:z.enum(['ACTIVE','DISABLED'])}).strict(),'Choose account status.');
+ await setApplicantStatus(applicant,input.status,actor);res.json({success:true,data:await applicantDetail(applicant)});
+}));
 export const adminRecruitmentRoutes = Router();
 adminRecruitmentRoutes.use((_req, res, next) => { nocache(res); next(); });
 adminRecruitmentRoutes.use(authenticateAdmin, requireRoles(['SUPER_ADMIN', 'HR_MANAGER', 'RECRUITER']));
 
+adminRecruitmentRoutes.get('/overview',adminHandler(async(_req,res)=>{res.json({success:true,data:await overview()});}));
 adminRecruitmentRoutes.get('/', adminHandler(async (req, res) => {
   const filters = body({
     jobId: queryString(req.query.jobId, 'jobId', 64),

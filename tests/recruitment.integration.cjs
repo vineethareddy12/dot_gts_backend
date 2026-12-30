@@ -480,6 +480,32 @@ async function run() {
     assert.equal((await upload(a.cookie, 'RESUME', 'quota.pdf', pdf, 409)).value.code, 'DOCUMENT_QUOTA');
     await call('/admin/applications?pageSize=11', 400, { admin: true });
 
+    // Directory and recruitment overview: no account credentials or unattached file bytes.
+    await call('/admin/applicants',401);
+    const list=await call('/admin/applicants?page=1&pageSize=10',200,{admin:true});
+    assert.ok(list.value.data.some(r=>r.id===a.id));assert.ok(list.value.data.every(r=>!('password_hash' in r)));
+    const filtered=await call('/admin/applicants?search=first&jobId='+open+'&applicationStatus=OFFER_ACCEPTED',200,{admin:true});
+    assert.equal(filtered.value.data.length,1);assert.equal(filtered.value.data[0].id,a.id);
+    const profile=await call('/admin/applicants/'+a.id,200,{admin:true});assert.equal(profile.value.data.profile.email,'first@example.test');
+    assert.ok((await call('/admin/applicants/'+a.id+'/applications?page=1&pageSize=10',200,{admin:true})).value.data.some(x=>x.id===application.id));
+    const ownOffers=await call('/applicant/offers?page=1&pageSize=10',200,{cookie:a.cookie});
+    assert.equal(ownOffers.value.data[0].id,offer4);assert.equal(ownOffers.value.data[0].state,'ACCEPTED');
+    assert.equal((await call('/applicant/offers',200,{cookie:b.cookie})).value.data.length,0);
+    assert.equal((await call('/admin/applications/overview',200,{admin:true})).value.data.acceptedOffers,1);
+    await pool.query("UPDATE admin_users SET role='RECRUITER' WHERE id=$1",[adminId]);
+    await call('/admin/applicants/'+b.id+'/status',403,{method:'PATCH',admin:true,body:{status:'DISABLED'}});
+    await pool.query("UPDATE admin_users SET role='HR_MANAGER' WHERE id=$1",[adminId]);
+    await call('/admin/applicants/'+b.id+'/status',200,{method:'PATCH',admin:true,body:{status:'DISABLED'}});
+    await call('/applicant/profile',401,{cookie:b.cookie});
+    assert.equal((await call('/admin/applicants/'+b.id,200,{admin:true})).value.data.status,'DISABLED');
+    assert.ok((await call('/admin/applicants/'+b.id+'/applications',200,{admin:true})).value.data.length>0);
+    await call('/admin/applicants/'+b.id+'/status',200,{method:'PATCH',admin:true,body:{status:'ACTIVE'}});
+    await call('/applicant/profile',401,{cookie:b.cookie});
+    const bAgain=await call('/applicant/auth/login',200,{method:'POST',body:{email:'second@example.test',password}});
+    await call('/applicant/profile',200,{cookie:bAgain.headers.get('set-cookie').split(';')[0]});
+    const accountAudit=await pool.query("SELECT count(*)::int AS total FROM audit_logs WHERE target_id=$1 AND action IN ('APPLICANT_DISABLED','APPLICANT_ACTIVE')",[b.id]);assert.equal(accountAudit.rows[0].total,2);
+    await call('/admin/applicants?pageSize=11',400,{admin:true});
+    console.log('PASS: applicant directory, same-job/stage filtering, account deactivation and session revocation, active re-login, audit, applicant-only offers and real recruitment metrics.');
     await pool.query('UPDATE admin_users SET is_active=false WHERE id=$1', [adminId]);
     await call('/admin/applications', [401, 403], { admin: true });
     console.log('PASS: actual Express and isolated PostgreSQL; applicant profile, zero experience, phone gate, private uploads/ownership and download headers, limits/pagination, closed/expired/draft, concurrent duplicates, retained profile/docs, private notes, admin review/history, disabled admin, job-specific versioned pipelines and independent candidate tracking, interview schedules, stale responses, bulk, private feedback and final selection.');

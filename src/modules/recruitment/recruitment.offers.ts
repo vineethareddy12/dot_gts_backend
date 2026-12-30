@@ -16,7 +16,7 @@ export type OfferInput=z.infer<typeof offerInput>;
 type Staff={id:string;email:string;role:string};
 type State='DRAFT'|'RELEASED'|'ACCEPTED'|'DECLINED'|'WITHDRAWN';
 export type Offer={id:string;version:number;designation:string;joiningDate:string;respondBy:string;annualCtc:number|null;fileName:string;sizeBytes:number;state:State;createdAt:string;releasedAt:string|null;respondedAt:string|null;responseNote:string|null;expired:boolean};
-const fields='id,version,designation,joining_date::text AS "joiningDate",respond_by AS "respondBy",annual_ctc AS "annualCtc",file_name AS "fileName",size_bytes AS "sizeBytes",state,created_at AS "createdAt",released_at AS "releasedAt",responded_at AS "respondedAt",response_note AS "responseNote", (state=\'RELEASED\' AND respond_by<=now()) AS expired';
+const fields=`id,version,designation,joining_date::text AS "joiningDate",respond_by AS "respondBy",annual_ctc AS "annualCtc",file_name AS "fileName",size_bytes AS "sizeBytes",state,created_at AS "createdAt",released_at AS "releasedAt",responded_at AS "respondedAt",response_note AS "responseNote", (state=\'RELEASED\' AND respond_by<=now()) AS expired`;
 const conflict=(code:string,message:string)=>new RecruitmentError(409,code,message);
 async function staff(db:Queryable,a:Staff){
  if(!(await db.query("SELECT 1 FROM admin_users WHERE id=$1 AND lower(email)=lower($2) AND is_active AND role IN ('SUPER_ADMIN','HR_MANAGER','RECRUITER') FOR SHARE",[a.id,a.email])).rows.length)throw new RecruitmentError(403,'ADMIN_REQUIRED','An active recruitment administrator is required.');
@@ -104,4 +104,9 @@ export async function downloadOffer(applicationId:string,offerId:string,owner?:s
  const r=(await db.query<PrivateFile>('SELECT o.file_name AS "fileName",o.size_bytes AS "sizeBytes",o.content,\'application/pdf\' AS "mimeType" FROM applicant_offers o JOIN applicant_applications a ON a.id=o.application_id WHERE o.id=$1 AND a.id=$2'+(owner?' AND a.applicant_id=$3 AND o.released_at IS NOT NULL':''),owner?[offerId,applicationId,owner]:[offerId,applicationId])).rows[0];
  if(!r)throw notFound('Offer');
  return r;
+}
+
+export function ownOfferDirectory(owner:string,page:PageRequest){
+ const fieldsAll=`o.id,o.application_id AS "applicationId",a.reference,a.job_title AS "jobTitle",o.version,o.designation,o.joining_date::text AS "joiningDate",o.respond_by AS "respondBy",o.annual_ctc AS "annualCtc",o.file_name AS "fileName",o.size_bytes AS "sizeBytes",o.state,o.created_at AS "createdAt",o.released_at AS "releasedAt",o.responded_at AS "respondedAt",o.response_note AS "responseNote",(o.state='RELEASED' AND o.respond_by<=now()) AS expired`;
+ return collectPage(getDatabasePool(),page,{from:'applicant_offers o JOIN applicant_applications a ON a.id=o.application_id',where:'a.applicant_id=$1 AND o.released_at IS NOT NULL AND o.version=(SELECT max(v.version) FROM applicant_offers v WHERE v.application_id=o.application_id AND v.released_at IS NOT NULL)',values:[owner],select:fieldsAll,sort:'o.created_at DESC,o.id ASC',sortColumn:'createdAt'});
 }

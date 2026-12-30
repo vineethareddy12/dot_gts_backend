@@ -19,7 +19,7 @@ export interface ApplicantProfile {
 // All new and updated applicant profiles require a phone. Legacy accounts may sign in to supply one.
 export const phoneRequired = () => true;
 
-export async function profileFor(db: Queryable, id: string): Promise<ApplicantProfile> {
+export async function profileFor(db: Queryable, id: string, includeDisabled=false): Promise<ApplicantProfile> {
   const result = await db.query<ApplicantProfile>(
     `SELECT a.full_name AS "fullName", a.email, p.phone, p.education, p.location,
        COALESCE(p.skills, '[]'::jsonb) AS skills, p.experience_years::float AS "experienceYears",
@@ -27,7 +27,7 @@ export async function profileFor(db: Queryable, id: string): Promise<ApplicantPr
        p.github_url AS "githubUrl", p.portfolio_url AS "portfolioUrl", p.notice_period_days AS "noticePeriodDays",
        p.expected_salary_annual AS "expectedSalaryAnnual", COALESCE(p.employment_history, '[]'::jsonb) AS "employmentHistory"
      FROM applicant_accounts a LEFT JOIN applicant_profiles p ON p.applicant_id = a.id
-     WHERE a.id = $1 AND a.status = 'ACTIVE'`, [id],
+     WHERE a.id = $1 AND (a.status = 'ACTIVE' OR $2::boolean)`, [id,includeDisabled],
   );
   if (!result.rows[0]) throw applicantRequired();
   return result.rows[0];
