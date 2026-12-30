@@ -1,3 +1,4 @@
+import { onboardingInviteInput,onboardingSubmitInput,inviteOnboarding,cancelOnboarding,submitOnboarding } from './recruitment.onboarding';
 import { offerInput,offerDecision,createOffer,releaseOffer,withdrawOffer,respondOffer,listOffers,downloadOffer } from './recruitment.offers';
 import { scheduleInput,bulkInput,responseInput,resultInput,finalInput,scheduleInterview,scheduleBulk,respondInterview,cancelInterview,recordResult,finalSelection,sendEventEmail,pageRecruitmentEvents,pageInterviewHistory } from './recruitment.interviews';
 import { jobPipeline, pipelineInput, saveJobPipeline, startApplicationPipeline } from './recruitment.pipeline';
@@ -157,6 +158,12 @@ applicantRecruitmentRoutes.post('/applications/:id/offers/:offerId/respond',appl
  await respondOffer(app,id(req,'offerId','Offer'),body(req.body,offerDecision,'Choose accept or decline.'),identity.id);
  res.json({success:true,data:await getOwnApplication(app,identity.id)});
 }));
+applicantRecruitmentRoutes.post('/applications/:id/onboarding/submit',applicantHandler(async(req,res,identity)=>{
+ const app=id(req,'id','Application');
+ if(typeof req.body?.contentBase64==='string'&&req.body.contentBase64.length>Math.ceil(MAX_FILE_BYTES/3)*4)throw new RecruitmentError(413,'DOCUMENT_TOO_LARGE','The photo exceeds the 3 MiB limit.');
+ await submitOnboarding(app,body(req.body,onboardingSubmitInput,'Complete the phone, emergency contact, blood group, photo and consent fields.'),identity.id);
+ res.json({success:true,data:await getOwnApplication(app,identity.id)});
+}));
 export const adminRecruitmentRoutes = Router();
 adminRecruitmentRoutes.use((_req, res, next) => { nocache(res); next(); });
 adminRecruitmentRoutes.use(authenticateAdmin, requireRoles(['SUPER_ADMIN', 'HR_MANAGER', 'RECRUITER']));
@@ -237,6 +244,14 @@ adminRecruitmentRoutes.post('/:id/offers/:offerId/release',adminHandler(async(re
 }));
 adminRecruitmentRoutes.post('/:id/offers/:offerId/withdraw',adminHandler(async(req,res,actor)=>{
  const app=id(req,'id','Application');await withdrawOffer(app,id(req,'offerId','Offer'),actor);
+ res.json({success:true,data:await getAdminApplication(app)});
+}));
+adminRecruitmentRoutes.post('/:id/onboarding/invite',adminHandler(async(req,res,actor)=>{
+ const app=id(req,'id','Application');await inviteOnboarding(app,body(req.body,onboardingInviteInput,'Check the employee department, designation, location, and employment type.'),actor);
+ res.json({success:true,data:await getAdminApplication(app)});
+}));
+adminRecruitmentRoutes.post('/:id/onboarding/cancel',adminHandler(async(req,res,actor)=>{
+ const app=id(req,'id','Application');await cancelOnboarding(app,actor);
  res.json({success:true,data:await getAdminApplication(app)});
 }));
 adminRecruitmentRoutes.get('/:id', adminHandler(async (req, res) => {

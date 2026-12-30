@@ -137,6 +137,20 @@ CREATE TABLE IF NOT EXISTS applicant_offers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS applicant_offers_current_idx ON applicant_offers(application_id) WHERE state IN ('DRAFT','RELEASED','ACCEPTED');
 ALTER TABLE applicant_recruitment_events ADD COLUMN IF NOT EXISTS offer_id uuid REFERENCES applicant_offers(id) ON DELETE RESTRICT;
+CREATE TABLE IF NOT EXISTS applicant_onboarding (
+ id uuid PRIMARY KEY, application_id uuid NOT NULL UNIQUE REFERENCES applicant_applications(id) ON DELETE RESTRICT,
+ applicant_id uuid NOT NULL REFERENCES applicant_accounts(id) ON DELETE RESTRICT,
+ offer_id uuid NOT NULL UNIQUE REFERENCES applicant_offers(id) ON DELETE RESTRICT,
+ designation varchar(120) NOT NULL, department varchar(120) NOT NULL, location varchar(120) NOT NULL,
+ employment_type varchar(32) NOT NULL CHECK(employment_type IN ('Full-Time','Part-Time','Contract','Intern')),
+ reporting_manager varchar(180), joining_date date NOT NULL,
+ status text NOT NULL CHECK(status IN ('INVITED','SUBMITTED','CANCELLED')),
+ employee_id varchar(64) UNIQUE REFERENCES employees(id) ON DELETE SET NULL,
+ invited_by varchar(64) REFERENCES admin_users(id) ON DELETE SET NULL,
+ invited_at timestamptz NOT NULL DEFAULT now(),submitted_at timestamptz,cancelled_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS applicant_onboarding_one_active_idx ON applicant_onboarding(applicant_id) WHERE status IN ('INVITED','SUBMITTED');
+
 
 
 

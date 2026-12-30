@@ -6,9 +6,18 @@ export interface EmailResult {
   messageId?: string;
   previewUrl?: string;
   error?: string;
-  mode: 'LIVE_SMTP' | 'DEV_CONSOLE';
+  mode: 'LIVE_SMTP' | 'LIVE_BREVO' | 'DEV_CONSOLE';
 }
 
+const safeHtml=(value:unknown)=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]??c));
+export async function sendEmployeeBrevo(options:{to:string;subject:string;html:string;key:string;senderEmail:string;senderName:string},request:typeof fetch=fetch):Promise<EmailResult>{
+ try{
+  const res=await request('https://api.brevo.com/v3/smtp/email',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{'api-key':options.key,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({sender:{name:options.senderName,email:options.senderEmail},to:[{email:options.to}],subject:options.subject,htmlContent:options.html})});
+  if(!res.ok)return {success:false,error:'Brevo rejected the message (HTTP '+res.status+').',mode:'LIVE_BREVO'};
+  const payload=await res.json();if(typeof payload.messageId!=='string'||!payload.messageId)return {success:false,error:'Provider receipt was not confirmed; check delivery before retrying.',mode:'LIVE_BREVO'};
+  return {success:true,messageId:payload.messageId.slice(0,200),mode:'LIVE_BREVO'};
+ }catch{return {success:false,error:'Provider delivery is uncertain; check provider logs before retrying.',mode:'LIVE_BREVO'};}
+}
 class MailService {
   private transporter: Transporter | null = null;
   private isConfigured = false;
@@ -73,7 +82,7 @@ class MailService {
     bloodGroup?: string;
   }, verificationToken: string): Promise<EmailResult> {
     const cardUrl = `${env.FRONTEND_URL}/verify/card/${verificationToken}`;
-    const subject = `Official GTS Digital ID Card Issued — ${employee.employeeCode}`;
+    const subject = `Official GTS Digital ID Card Issued — ${employee.employeeCode.replace(/[\r\n]/g, "")}`;
 
     const html = `
       <!DOCTYPE html>
@@ -108,7 +117,7 @@ class MailService {
                 <tr>
                   <td style="padding: 36px 32px;">
                     <p style="font-size: 15px; color: #1E293B; line-height: 1.6; margin: 0 0 16px 0;">
-                      Dear <strong>${employee.fullName}</strong>,
+                      Dear <strong>${safeHtml(employee.fullName)}</strong>,
                     </p>
                     <p style="font-size: 14px; color: #475569; line-height: 1.6; margin: 0 0 24px 0;">
                       Your company digital identification card has been officially verified and approved by Human Resources. Your workforce credentials are active in the central registry.
@@ -121,26 +130,21 @@ class MailService {
                           <table width="100%" cellpadding="6" cellspacing="0" style="font-size: 13px; color: #334155;">
                             <tr>
                               <td style="color: #64748B; width: 140px; font-weight: 600;">Employee ID:</td>
-                              <td style="font-weight: 800; color: #0F172A; font-family: monospace; font-size: 14px;">${employee.employeeCode}</td>
+                              <td style="font-weight: 800; color: #0F172A; font-family: monospace; font-size: 14px;">${safeHtml(employee.employeeCode)}</td>
                             </tr>
                             <tr>
                               <td style="color: #64748B; font-weight: 600;">Department:</td>
-                              <td style="font-weight: 700; color: #0F172A;">${employee.department}</td>
+                              <td style="font-weight: 700; color: #0F172A;">${safeHtml(employee.department)}</td>
                             </tr>
                             <tr>
                               <td style="color: #64748B; font-weight: 600;">Designation:</td>
-                              <td style="font-weight: 700; color: #0F172A;">${employee.designation}</td>
+                              <td style="font-weight: 700; color: #0F172A;">${safeHtml(employee.designation)}</td>
                             </tr>
                             <tr>
                               <td style="color: #64748B; font-weight: 600;">Location:</td>
-                              <td style="color: #0F172A;">${employee.location || 'Bengaluru Corporate Office'}</td>
+                              <td style="color: #0F172A;">${safeHtml(employee.location || 'Bengaluru Corporate Office')}</td>
                             </tr>
-                            ${employee.bloodGroup ? `
-                            <tr>
-                              <td style="color: #64748B; font-weight: 600;">Blood Group:</td>
-                              <td style="font-weight: 700; color: #DC2626;">${employee.bloodGroup}</td>
-                            </tr>
-                            ` : ''}
+
                           </table>
                         </td>
                       </tr>
@@ -196,6 +200,16 @@ class MailService {
    */
   private async deliverEmail(options: { to: string; subject: string; html: string }): Promise<EmailResult> {
     const from = `"${env.SMTP_FROM_NAME}" <${env.SMTP_FROM_EMAIL}>`;
+    // Fictional QA addresses and automated tests must never trigger network mail.
+    if(env.NODE_ENV==='test'||/@(?:[^@]+\.)?(?:test|invalid|example|localhost)$/i.test(options.to))return {success:false,mode:'DEV_CONSOLE',error:'Test email suppressed.'};
+    if(process.env.EMPLOYEE_CARD_EMAIL_PROVIDER==='brevo'){
+      const key=(process.env.EMPLOYEE_CARD_BREVO_API_KEY||process.env.APPLICANT_RESET_BREVO_API_KEY||'').trim();
+      const raw=(process.env.EMPLOYEE_CARD_EMAIL_FROM||process.env.APPLICANT_RESET_EMAIL_FROM||'').trim();
+      const match=/^([^<>]*)<([^<>]+)>$/.exec(raw),senderEmail=(match?.[2]??raw).trim();
+      if(!key||!/^\S+@\S+\.\S+$/.test(senderEmail))return {success:false,mode:'LIVE_BREVO',error:'Brevo employee card email is not configured.'};
+      return sendEmployeeBrevo({...options,key,senderEmail,senderName:match?.[1].trim()||'GTS Technologies HR'});
+    }
+
 
     if (this.isConfigured && this.transporter) {
       try {
@@ -232,7 +246,8 @@ class MailService {
       console.log('─────────────────────────────────────────────────────────────────────────────');
 
       return {
-        success: true,
+        success: false,
+        error: 'Email delivery is not configured; no message was sent.',
         messageId: `mock_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
         mode: 'DEV_CONSOLE',
       };

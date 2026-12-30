@@ -57,6 +57,9 @@ async function run() {
   await db.exec('CREATE TABLE admin_users (id varchar(64) PRIMARY KEY, name varchar(120), email varchar(180), password_hash varchar(255), role varchar(32), avatar_url text, is_active boolean, last_login_at timestamptz, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());');
   await db.exec(fs.readFileSync('database/migrations/001_public_careers_jobs.sql', 'utf8'));
   await db.exec(applicantAuthSchema);
+  await db.exec(fs.readFileSync('src/modules/admin/employees/admin.employees.table.ts','utf8').split('const ddl = `')[1].split('`;')[0]);
+  await db.exec("INSERT INTO departments(id,name,code) VALUES ('qa-eng','Software Engineering','ENG')");
+  await db.exec(fs.readFileSync('src/modules/admin/dashboard/admin.dashboard.table.ts','utf8').split('const sql = `')[1].split('`;')[0]);
   await db.exec(recruitmentSchema);
   await db.exec(recruitmentSchema);
   await pool.query("INSERT INTO admin_users (id,name,email,password_hash,role,is_active) VALUES ($1,'QA Reviewer',$2,'fixture','RECRUITER',true)", [adminId, adminEmail]);
@@ -401,6 +404,64 @@ async function run() {
     assert.equal((await call(ownOfferPath,404,{cookie:b.cookie})).status,404);
     console.log('PASS: draft private, release idempotent, protected PDF downloads, version history, withdrawal, expiration, decline and accept, valid selection and mail state.');
 
+    // Recruitment-to-employee handoff on the accepted, fictional offer.
+    const inviteBody={department:'Software Engineering',designation:'QA Engineer',location:'Hyderabad',employmentType:'Full-Time',reportingManager:'QA Manager'};
+    const invitePath=adminPath+'/onboarding/invite', cancelPath=adminPath+'/onboarding/cancel';
+    const submitPath='/applicant/applications/'+application.id+'/onboarding/submit';
+    const form={phone:'+919000000001',bloodGroup:'Unknown',emergencyContact:'+919000000002',fileName:'qa.png',contentBase64:png,consent:true};
+    await call(invitePath,403,{method:'POST',admin:true,body:inviteBody});
+    await pool.query("UPDATE admin_users SET role='HR_MANAGER' WHERE id=$1",[adminId]);
+    await call(laterPath+'/onboarding/invite',409,{method:'POST',admin:true,body:inviteBody});
+    await call(invitePath,400,{method:'POST',admin:true,body:{...inviteBody,department:'Not a department'}});
+    await call(submitPath,409,{method:'POST',cookie:a.cookie,body:form});
+    await pool.query("INSERT INTO employees(id,full_name,email,department,designation,joining_date,status) VALUES('existing-fixture','Existing QA','FIRST@EXAMPLE.TEST','Software Engineering','QA',CURRENT_DATE,'PENDING')");
+    await call(invitePath,409,{method:'POST',admin:true,body:inviteBody});
+    await pool.query("DELETE FROM employees WHERE id='existing-fixture'");
+    const invited=await call(invitePath,200,{method:'POST',admin:true,body:inviteBody});
+    const iid=invited.value.data.onboarding.id;
+    assert.equal(invited.value.data.onboarding.status,'INVITED');assert.equal(invited.value.data.onboarding.employeeCode,null);
+    assert.equal((await call(invitePath,200,{method:'POST',admin:true,body:inviteBody})).value.data.onboarding.id,iid);
+    await call(invitePath,409,{method:'POST',admin:true,body:{...inviteBody,location:'Bengaluru'}});
+    await call(cancelPath,200,{method:'POST',admin:true,body:{}});
+    await call(submitPath,409,{method:'POST',cookie:a.cookie,body:form});
+    await call(invitePath,200,{method:'POST',admin:true,body:inviteBody});
+    await call(submitPath,404,{method:'POST',cookie:b.cookie,body:form});
+    await call(submitPath,400,{method:'POST',cookie:a.cookie,body:{...form,consent:false}});
+    await call(submitPath,400,{method:'POST',cookie:a.cookie,body:{...form,fileName:'fake.pdf',contentBase64:pdf}});
+    const dual=await Promise.all([call(submitPath,200,{method:'POST',cookie:a.cookie,body:form}),call(submitPath,200,{method:'POST',cookie:a.cookie,body:form})]);
+    const er=dual[0].value.data.onboarding;assert.equal(er.id,iid);assert.equal(er.employeeId,dual[1].value.data.onboarding.employeeId);assert.equal(er.employeeStatus,'PENDING');assert.equal(er.employeeCode,null);
+    const saved=(await pool.query('SELECT * FROM employees WHERE id=$1',[er.employeeId])).rows[0];
+    assert.equal(saved.status,'PENDING');assert.equal(saved.employee_code,null);assert.equal(saved.verification_token,null);assert.equal(saved.id_card_status,'NOT_GENERATED');assert.equal(saved.email_status,'NOT_SENT');
+    assert.equal((await pool.query("SELECT count(*)::int AS total FROM employees WHERE lower(email)='first@example.test'")).rows[0].total,1);
+    await call(cancelPath,409,{method:'POST',admin:true,body:{}});
+    const pending=await call('/admin/employees?status=PENDING&page=1&pageSize=10',200,{admin:true});assert.ok(JSON.stringify(pending.value).includes(er.employeeId));
+    await call('/admin/employees/'+er.employeeId+'/assign-code',409,{method:'POST',admin:true,body:{customCode:'PREMATURE'}});
+    await pool.query("UPDATE employees SET verification_token='legacy-unissued-token' WHERE id=$1",[er.employeeId]);
+    const {adminEmployeeService}=require('../src/modules/admin/employees/admin.employees.service.ts');
+    assert.equal((await adminEmployeeService.verifyCardByToken('legacy-unissued-token')).verified,false);
+    await pool.query("UPDATE admin_users SET role='RECRUITER' WHERE id=$1",[adminId]);
+    await call('/admin/employees/'+er.employeeId+'/approve',403,{method:'POST',admin:true,body:{}});
+    await pool.query("UPDATE admin_users SET role='HR_MANAGER' WHERE id=$1",[adminId]);
+    const {mailService,sendEmployeeBrevo}=require('../src/shared/services/mail.service.ts');let emailCalls=0;
+    const sendInput={to:'fictional@example.test',subject:'QA',html:'<p>QA</p>',key:'fixture',senderEmail:'sender@example.test',senderName:'QA'};
+    const provider=await sendEmployeeBrevo(sendInput,async(url,opts)=>{assert.equal(url,'https://api.brevo.com/v3/smtp/email');assert.equal(JSON.parse(opts.body).to[0].email,sendInput.to);return new Response(JSON.stringify({messageId:'fake-receipt'}),{status:201});});
+    assert.equal(provider.success,true);assert.equal(provider.mode,'LIVE_BREVO');
+    assert.equal((await sendEmployeeBrevo(sendInput,async()=>new Response(null,{status:400}))).success,false);
+    assert.equal((await sendEmployeeBrevo(sendInput,async()=>{throw Error('fixture connection error')})).success,false);
+
+    mailService.sendDigitalIdCardEmail=async()=>{emailCalls++;return {success:true,mode:'DEV_CONSOLE'};};
+    const issued=await call('/admin/employees/'+er.employeeId+'/approve',200,{method:'POST',admin:true,body:{customCode:'GTS-QA-ONBOARDING'}});
+    assert.equal(emailCalls,1);assert.equal(issued.value.data.employeeCode,'GTS-QA-ONBOARDING');assert.equal(issued.value.data.emailStatus,'NOT_SENT');
+    assert.equal((await adminEmployeeService.verifyCardByToken(issued.value.data.verificationToken)).verified,true);
+    const afterApproval=(await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data.onboarding;
+    assert.equal(afterApproval.employeeStatus,'ACTIVE');assert.equal(afterApproval.employeeCode,'GTS-QA-ONBOARDING');
+    assert.ok(!('verificationToken' in afterApproval));
+    const jobCounts=(await call(pipelinePath,200,{admin:true})).value.data.onboardingCounts;assert.equal(jobCounts.ACTIVE,1);
+    await call('/admin/employees/'+er.employeeId+'/reject',200,{method:'POST',admin:true,body:{reason:'QA test recovery'}});
+    const afterReject=await adminEmployeeService.verifyCardByToken(issued.value.data.verificationToken);assert.equal(afterReject.verified,false);
+    const reapproved=await call('/admin/employees/'+er.employeeId+'/approve',200,{method:'POST',admin:true,body:{customCode:'GTS-QA-ONBOARDING'}});
+    assert.equal(reapproved.value.data.id,er.employeeId);
+    console.log('PASS: accepted offer, HR gate, same-email conflict, invite cancel, protected upload, concurrent idempotent pending employee, unissued verification, HR approval, same-record recovery, applicant state and job counts.');
     // Populate bounded metadata to test server-side record cap and stable order.
     for (let i = 0; i < 18; i++) {
       await pool.query(

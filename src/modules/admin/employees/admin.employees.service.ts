@@ -41,6 +41,13 @@ export interface EmployeeFilterQuery {
 }
 
 class AdminEmployeeService {
+  private async linkedHrOnly(id:string,actor?:{role?:string}) {
+    const pool=getDatabasePool();
+    const linked=await pool.query('SELECT 1 FROM applicant_onboarding WHERE employee_id=$1',[id]);
+    if(linked.rows.length && !['SUPER_ADMIN','HR_MANAGER'].includes(actor?.role??''))throw Object.assign(new Error('Only HR or a super administrator may manage a recruitment-linked employee.'),{statusCode:403});
+    return linked.rows.length>0;
+  }
+
   /**
    * Get paginated employees with filters
    */
@@ -256,6 +263,7 @@ class AdminEmployeeService {
    * Update employee details
    */
   async updateEmployee(id: string, updates: Partial<CreateEmployeeDTO>, adminActor?: any): Promise<EmployeeRecord> {
+    await this.linkedHrOnly(id,adminActor);
     const pool = getDatabasePool();
     const existing = await this.getEmployeeById(id);
     if (!existing) {
@@ -333,6 +341,7 @@ class AdminEmployeeService {
    * Approve employee: assigns permanent GTS-2026-XXXX code (or manual custom code) AND generates digital ID card in one step
    */
   async approveEmployee(id: string, customCode?: string, adminActor?: any): Promise<EmployeeRecord> {
+    await this.linkedHrOnly(id,adminActor);
     const pool = getDatabasePool();
     const emp = await this.getEmployeeById(id);
     if (!emp) throw Object.assign(new Error('Employee not found.'), { statusCode: 404 });
@@ -412,7 +421,10 @@ class AdminEmployeeService {
         },
         token
       );
-      if (emailRes.success) {
+      if (emailRes.mode === 'DEV_CONSOLE') {
+        await pool.query(`UPDATE employees SET email_status = 'NOT_SENT' WHERE id = $1`, [id]);
+        approvedEmp.emailStatus = 'NOT_SENT';
+      } else if (emailRes.success) {
         await pool.query(`UPDATE employees SET email_status = 'SENT' WHERE id = $1`, [id]);
         approvedEmp.emailStatus = 'SENT';
       } else {
@@ -434,7 +446,8 @@ class AdminEmployeeService {
     const emp = await this.getEmployeeById(id);
     if (!emp) throw Object.assign(new Error('Employee not found.'), { statusCode: 404 });
 
-    if (!emp.verificationToken || !emp.employeeCode) {
+    await this.linkedHrOnly(id,adminActor);
+    if (emp.status!=='ACTIVE' || emp.idCardStatus!=='GENERATED' || !emp.verificationToken || !emp.employeeCode) {
       throw Object.assign(new Error('Digital ID card has not been generated for this employee. Please approve the employee first.'), { statusCode: 400 });
     }
 
@@ -451,6 +464,10 @@ class AdminEmployeeService {
       emp.verificationToken
     );
 
+    if (emailRes.mode==='DEV_CONSOLE') {
+      await pool.query(`UPDATE employees SET email_status = 'NOT_SENT', updated_at=CURRENT_TIMESTAMP WHERE id=$1`,[id]);
+      throw Object.assign(new Error('No email was sent. Configure live email delivery first.'),{statusCode:503});
+    }
     if (emailRes.success) {
       await pool.query(`UPDATE employees SET email_status = 'SENT', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [id]);
       
@@ -470,7 +487,7 @@ class AdminEmployeeService {
 
       return {
         success: true,
-        message: `Official digital pass emailed to ${emp.email}`,
+        message: `Email accepted by the provider for ${emp.email}. Inbox delivery is not confirmed.`,
         email: emp.email,
       };
     } else {
@@ -487,6 +504,8 @@ class AdminEmployeeService {
     const emp = await this.getEmployeeById(employeeId);
     if (!emp) throw Object.assign(new Error('Employee not found.'), { statusCode: 404 });
 
+    const linked = await this.linkedHrOnly(employeeId,adminActor);
+    if(linked && emp.status!=='ACTIVE')throw Object.assign(new Error('Approve the employee before issuing a card.'),{statusCode:409});
     if (!emp.employeeCode) {
       throw Object.assign(new Error('Cannot generate ID card for unapproved employee without employee code.'), { statusCode: 400 });
     }
@@ -562,6 +581,9 @@ class AdminEmployeeService {
     }
 
     const row = res.rows[0];
+    if (['PENDING','REJECTED'].includes(row.employeeStatus) || !row.employeeCode || row.cardStatus === 'NOT_GENERATED') {
+      return { verified: false, status: 'INVALID', message: 'An approved employee ID card has not been issued.' };
+    }
     let outcome = 'ACTIVE';
 
     if (row.cardStatus === 'SUPERSEDED') {
@@ -573,7 +595,7 @@ class AdminEmployeeService {
     }
 
     return {
-      verified: outcome === 'ACTIVE',
+      verified: outcome === 'ACTIVE' && row.employeeStatus === 'ACTIVE' && row.cardStatus === 'GENERATED',
       status: outcome,
       data: {
         id: row.id,
@@ -600,6 +622,7 @@ class AdminEmployeeService {
    * Reject employee onboarding application
    */
   async rejectEmployee(id: string, reason?: string, adminActor?: any): Promise<EmployeeRecord> {
+    await this.linkedHrOnly(id,adminActor);
     const pool = getDatabasePool();
     const emp = await this.getEmployeeById(id);
     if (!emp) throw Object.assign(new Error('Employee not found.'), { statusCode: 404 });
@@ -652,6 +675,7 @@ class AdminEmployeeService {
    * Permanently delete employee from database
    */
   async deleteEmployee(id: string, adminActor?: any): Promise<{ id: string; fullName: string; employeeCode: string | null }> {
+    await this.linkedHrOnly(id,adminActor);
     const pool = getDatabasePool();
     const emp = await this.getEmployeeById(id);
     if (!emp) throw Object.assign(new Error('Employee not found.'), { statusCode: 404 });
@@ -687,6 +711,8 @@ class AdminEmployeeService {
     const emp = await this.getEmployeeById(id);
     if (!emp) throw Object.assign(new Error('Employee not found.'), { statusCode: 404 });
 
+    const linked=await this.linkedHrOnly(id,adminActor);
+    if(linked&&emp.status!=='ACTIVE')throw Object.assign(new Error('Approve the employee before issuing an ID code.'),{statusCode:409});
     let code: string;
     if (options.customCode && options.customCode.trim()) {
       code = options.customCode.trim().toUpperCase();
