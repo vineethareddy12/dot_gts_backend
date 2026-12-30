@@ -1,3 +1,4 @@
+import { interviewDeskStages, listInterviewDesk } from './recruitment.interview-desk';
 import { listApplicants,applicantDetail,applicantApplications,setApplicantStatus,overview } from './recruitment.directory';
 import { ownOfferDirectory } from './recruitment.offers';
 import { onboardingInviteInput,onboardingSubmitInput,inviteOnboarding,cancelOnboarding,submitOnboarding } from './recruitment.onboarding';
@@ -185,6 +186,11 @@ export const adminRecruitmentRoutes = Router();
 adminRecruitmentRoutes.use((_req, res, next) => { nocache(res); next(); });
 adminRecruitmentRoutes.use(authenticateAdmin, requireRoles(['SUPER_ADMIN', 'HR_MANAGER', 'RECRUITER']));
 
+adminRecruitmentRoutes.get('/interviews',adminHandler(async(req,res)=>{
+ const calendarDay=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===v;});
+ const input=body({search:queryString(req.query.search,'search',100),stage:queryString(req.query.stage,'stage',30),day:queryString(req.query.day,'day',10),mode:queryString(req.query.mode,'mode',20),jobId:queryString(req.query.jobId,'jobId',64)},z.object({search:z.string().optional(),stage:z.enum(interviewDeskStages).optional(),day:calendarDay.optional(),mode:z.enum(['ONLINE','IN_PERSON','TELEPHONE']).optional(),jobId:jobIdentifier.optional()}),'Invalid interview filters.');
+ res.json({success:true,...await listInterviewDesk(input,page(req))});
+}));
 adminRecruitmentRoutes.get('/overview',adminHandler(async(_req,res)=>{res.json({success:true,data:await overview()});}));
 adminRecruitmentRoutes.get('/', adminHandler(async (req, res) => {
   const filters = body({

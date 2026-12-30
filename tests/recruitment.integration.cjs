@@ -298,6 +298,19 @@ async function run() {
     const scheduled=await call(schedulePath,200,{admin:true,method:'POST',body:firstSchedule});
     assert.equal(scheduled.value.data.pipeline.rounds[0].appointment.id,firstInterviewId);
     assert.equal(scheduled.value.data.pipeline.rounds[0].status,'SCHEDULED');
+    const deskPath='/admin/applications/interviews';
+    await call(deskPath,401,{cookie:a.cookie});
+    await call(deskPath+'?stage=INVALID',400,{admin:true});
+    await call(deskPath+'?day=2026-02-30',400,{admin:true});
+    const deskUpcoming=(await call(deskPath+'?stage=UPCOMING&jobId='+open,200,{admin:true})).value;
+    assert.ok(deskUpcoming.data.some(i=>i.appointmentId===firstInterviewId&&i.stage==='UPCOMING'&&i.canManage));
+    assert.equal(deskUpcoming.pagination.total,deskUpcoming.counts.UPCOMING);
+    assert.equal(deskUpcoming.pagination.pageSize,10);
+    assert.ok(deskUpcoming.data.every(i=>!('feedback' in i)&&!('email' in i)));
+    const dateIST=new Date(new Date(firstSchedule.scheduledAt).getTime()+330*60000).toISOString().slice(0,10);
+    const dateDesk=(await call(deskPath+'?day='+dateIST+'&mode=ONLINE',200,{admin:true})).value;
+    assert.ok(dateDesk.data.some(i=>i.appointmentId===firstInterviewId));
+
     const repeatedSchedule=await call(schedulePath,200,{admin:true,method:'POST',body:firstSchedule});
     assert.equal(repeatedSchedule.value.data.interviewHistory.length,1);
     const candidatePath='/applicant/applications/'+application.id+'/interviews/';
@@ -309,6 +322,9 @@ async function run() {
     const replacement=await call(schedulePath,200,{admin:true,method:'POST',body:interview(replacementId,1,150,firstInterviewId)});
     assert.equal(replacement.value.data.pipeline.rounds[0].appointment.id,replacementId);
     assert.equal(replacement.value.data.interviewHistory.find(i=>i.id===firstInterviewId).state,'SUPERSEDED');
+    const historyDesk=(await call(deskPath+'?stage=HISTORY',200,{admin:true})).value;
+    assert.ok(historyDesk.data.some(i=>i.appointmentId===firstInterviewId&&!i.canManage));
+
     await call(candidatePath+firstInterviewId+'/respond',409,{cookie:a.cookie,method:'POST',body:{action:'ACCEPT'}});
     const eventId=replacement.value.data.recruitmentEvents.find(e=>e.kind==='INTERVIEW_RESCHEDULED').id;
     await call(adminPath+'/recruitment-events/'+eventId+'/email',503,{admin:true,method:'POST',body:{}});
@@ -331,12 +347,18 @@ async function run() {
     assert.equal(passed.value.data.pipeline.currentRound,2);
     assert.equal(passed.value.data.pipeline.rounds[0].status,'PASSED');
     assert.equal(passed.value.data.pipeline.rounds[1].status,'READY_TO_SCHEDULE');
+    const readyDesk=(await call(deskPath+'?stage=READY',200,{admin:true})).value;
+    assert.ok(readyDesk.data.some(i=>i.applicationId===application.id&&i.roundPosition===2&&i.appointmentId===null));
+
     await call(adminPath+'/final-selection',409,{admin:true,method:'POST',body:{outcome:'SELECTED'}});
     const secondId=randomUUID();
     await call(schedulePath,200,{admin:true,method:'POST',body:interview(secondId,2,300)});
     await pool.query("UPDATE applicant_interviews SET scheduled_at=now()-interval '1 hour' WHERE id=$1",[secondId]);
     const allPassed=await call(schedulePath+'/'+secondId+'/result',200,{admin:true,method:'POST',body:{result:'PASSED',feedback:'Private round 2 feedback'}});
     assert.equal(allPassed.value.data.pipeline.outcome,'AWAITING_FINAL_SELECTION');
+    const finalDesk=(await call(deskPath+'?stage=FINAL_DECISION',200,{admin:true})).value;
+    assert.ok(finalDesk.data.some(i=>i.applicationId===application.id&&i.appointmentId===secondId&&i.canManage));
+
     const selected=await call(adminPath+'/final-selection',200,{admin:true,method:'POST',body:{outcome:'SELECTED'}});
     assert.equal(selected.value.data.pipeline.outcome,'SELECTED');
     const ownSelected=(await call('/applicant/applications/'+application.id,200,{cookie:a.cookie})).value.data;
